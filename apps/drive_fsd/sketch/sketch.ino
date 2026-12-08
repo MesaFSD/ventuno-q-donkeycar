@@ -1,0 +1,341 @@
+// drive_fsd: STM32 firmware for the Ventuno Q donkey car.
+// RP3 (CRSF) in, steering servo + ESC out. Two modes:
+//   MANUAL: right stick drives (up = forward, down = reverse, left/right = steer).
+//   AUTO:   Linux sends steering/throttle over the Bridge ("auto_cmd").
+// Safety, in order of priority:
+//   1. Boot hold: neutral for BOOT_HOLD_MS after power-up.
+//   2. Radio link lost -> neutral + disarmed (in BOTH modes). Radio is the deadman.
+//   3. Arm switch low -> neutral + disarmed instantly.
+//   4. Arming needs: switch seen low first, then high, throttle centered, MANUAL mode.
+//   5. AUTO: any stick movement overrides the computer (manual takes over).
+//   6. AUTO: no fresh command from Linux for AUTO_CMD_TIMEOUT_MS -> neutral.
+//   7. AUTO has its own lower throttle caps.
+//   8. KILL (dashboard button, via Linux "kill"): neutral + disarmed at once, LATCHED here on
+//      the STM32. Clears only after kill messages stop AND the arm switch is put low.
+//      Then arm again as usual. Software kill over Wi-Fi: NOT a replacement for a hardware E-stop.
+// All settings to check on Friday are in the CONFIG block.
+#include <Arduino_RouterBridge.h>
+
+// ===================== CONFIG (edit on Friday) =====================
+// 2: no hardware needed, fake radio frames go straight into the parser (bench demo)
+// 1: jumper D1 to D0, fake frames go out the serial port and come back
+// 0: real use, RP3 TX wire goes to D0
+#ifndef TEST_LOOPBACK
+#define TEST_LOOPBACK 2
+#endif
+#define CRSF_BAUD 420000        // ELRS default. Match the RP3 setting.
+#define STEER_CH 0              // right stick left/right (channel 1)   CHECK FRIDAY
+#define THR_CH 1                // right stick up/down (channel 2)      CHECK FRIDAY
+#define ARM_CH 4                // switch SA = channel 5. High = armed. CHECK FRIDAY
+#define MODE_CH 5               // switch SB = channel 6. High = AUTO.  CHECK FRIDAY
+#define STEER_PIN D3            // steering servo signal                CHECK FRIDAY
+#define ESC_PIN D5              // ESC signal                           CHECK FRIDAY
+#define STEER_INVERT 0          // 1 flips left/right
+#define THR_INVERT 0            // 1 flips forward/reverse
+#define FWD_CAP_PCT 30          // MANUAL max forward throttle, percent of full
+#define REV_CAP_PCT 20          // MANUAL max reverse throttle, percent of full
+#define AUTO_FWD_CAP_PCT 15     // AUTO max forward throttle. Start low.
+#define AUTO_REV_CAP_PCT 0      // AUTO reverse. 0 = computer can never reverse.
+#define STEER_RANGE_US 400      // steering moves +/- this from 1500. Keep small until limits are known.
+#define ESC_RANGE_US 500        // full stick = 1500 +/- this (before caps)
+#define NEUTRAL_US 1500
+#define BOOT_HOLD_MS 3000       // outputs held neutral this long after power-up
+#define LINK_TIMEOUT_MS 200     // no radio frame for this long = failsafe
+#define AUTO_CMD_TIMEOUT_MS 200 // no Linux command for this long = neutral (auto)
+#define DEADZONE_PCT 5          // stick movement under this = 0
+#define OVERRIDE_PCT 15         // in AUTO, stick beyond this = manual takes over
+#define STATUS_MS 100           // how often status goes to Linux
+#define KILL_HOLD_MS 500        // kill stays "active" this long after the last kill message
+// ====================================================================
+
+#define CRSF_SYNC 0xC8
+#define CRSF_TYPE_RC 0x16
+
+enum { ST_BOOT, ST_DISARMED, ST_ARMED };
+enum { SRC_NONE, SRC_MANUAL, SRC_AUTO, SRC_AUTO_STALE };  // who is driving right now
+
+// BENCH-ONLY stand-in for servo pulses: software timing in loop().
+// The Servo library does not build on the Ventuno Q. Too jittery for real driving.
+// Friday: replace with hardware PWM once pins/timers are confirmed.
+class PulseOut {
+ public:
+  int pin = -1;
+  int us = NEUTRAL_US;
+  void attach(int p) { pin = p; pinMode(p, OUTPUT); digitalWrite(p, LOW); }
+  void writeMicroseconds(int u) { us = u; }
+  void tick(uint32_t nowUs) {
+    if (pin < 0) return;
+    digitalWrite(pin, (nowUs % 20000UL) < (uint32_t)us ? HIGH : LOW);
+  }
+};
+
+PulseOut steerServo;
+PulseOut escServo;
+
+uint16_t ch[16];
+uint32_t frames = 0;
+uint32_t badCrc = 0;
+uint32_t lastFrameMs = 0;
+uint32_t lastTxMs = 0;
+uint32_t lastPrintMs = 0;
+uint32_t lastStatusMs = 0;
+
+uint8_t state = ST_BOOT;
+uint8_t source = SRC_NONE;
+bool sawArmLow = false;
+int steerUs = NEUTRAL_US;
+int escUs = NEUTRAL_US;
+
+// Written by the Bridge thread, read by loop(). Steering and throttle are packed
+// in one 32-bit word so loop() never sees half of one command and half of another.
+volatile uint32_t autoPacked = (1000u << 16) | 1000u;  // both 0 (offset by 1000)
+volatile uint32_t autoCmdMs = 0;
+volatile uint32_t autoCmdCount = 0;
+volatile uint32_t killMs = 0;
+volatile uint32_t killCount = 0;
+bool killLatched = false;
+
+// Bridge handler for the dashboard kill button. Store only.
+void killCmd() {
+  killMs = millis();
+  killCount = killCount + 1;
+}
+
+// Bridge handler. Runs in the Bridge thread: only store values here, nothing else.
+void autoCmd(int32_t steerPct, int32_t thrPct) {
+  if (steerPct > 100) steerPct = 100;
+  if (steerPct < -100) steerPct = -100;
+  if (thrPct > 100) thrPct = 100;
+  if (thrPct < -100) thrPct = -100;
+  autoPacked = ((uint32_t)(steerPct + 1000) << 16) | (uint32_t)(thrPct + 1000);
+  autoCmdMs = millis();
+  autoCmdCount = autoCmdCount + 1;
+}
+
+enum { WAIT_SYNC, WAIT_LEN, WAIT_BODY };
+uint8_t rxState = WAIT_SYNC;
+uint8_t rxBuf[64];
+uint8_t rxLen = 0;
+uint8_t rxPos = 0;
+
+uint8_t crc8(const uint8_t* d, uint8_t n) {
+  uint8_t c = 0;
+  while (n--) {
+    c ^= *d++;
+    for (uint8_t i = 0; i < 8; i++) c = (c & 0x80) ? (uint8_t)((c << 1) ^ 0xD5) : (uint8_t)(c << 1);
+  }
+  return c;
+}
+
+bool handleBody(const uint8_t* body, uint8_t len) {
+  if (crc8(body, len - 1) != body[len - 1]) { badCrc++; return false; }
+  if (body[0] != CRSF_TYPE_RC || len != 24) return false;
+  const uint8_t* p = body + 1;
+  uint32_t bits = 0;
+  uint8_t nb = 0, idx = 0;
+  for (uint8_t i = 0; i < 22; i++) {
+    bits |= (uint32_t)p[i] << nb;
+    nb += 8;
+    while (nb >= 11 && idx < 16) {
+      ch[idx++] = bits & 0x7FF;
+      bits >>= 11;
+      nb -= 11;
+    }
+  }
+  return true;
+}
+
+bool feedByte(uint8_t b) {
+  switch (rxState) {
+    case WAIT_SYNC:
+      if (b == CRSF_SYNC) rxState = WAIT_LEN;
+      break;
+    case WAIT_LEN:
+      if (b >= 2 && b <= 62) { rxLen = b; rxPos = 0; rxState = WAIT_BODY; }
+      else rxState = (b == CRSF_SYNC) ? WAIT_LEN : WAIT_SYNC;
+      break;
+    case WAIT_BODY:
+      rxBuf[rxPos++] = b;
+      if (rxPos >= rxLen) {
+        rxState = WAIT_SYNC;
+        return handleBody(rxBuf, rxLen);
+      }
+      break;
+  }
+  return false;
+}
+
+int stickPct(uint16_t v) {
+  int x = ((int)v - 992) * 100 / 819;
+  if (x > 100) x = 100;
+  if (x < -100) x = -100;
+  if (x < DEADZONE_PCT && x > -DEADZONE_PCT) x = 0;
+  return x;
+}
+
+// Fake radio for the bench demo (20 s cycle):
+//  0-5 s  arm switch low (disarmed)
+//  5-9 s  armed, MANUAL, sticks move
+//  9-15 s armed, AUTO, sticks centered (Linux drives, if main.py is running)
+// 15-20 s arm switch low again
+void sendFakeFrame(uint32_t now) {
+  static const uint16_t thrSteps[4] = {992, 1811, 992, 172};
+  uint32_t t = now % 20000;
+  uint16_t c[16];
+  for (uint8_t i = 0; i < 16; i++) c[i] = 992;
+  bool armed = (t >= 5000 && t < 15000);
+  bool autoOn = (t >= 9000 && t < 15000);
+  c[ARM_CH] = armed ? 1811 : 172;
+  c[MODE_CH] = autoOn ? 1811 : 172;
+  if (!autoOn && t >= 5500) {   // first 0.5 s after arming: sticks centered so it can arm
+    c[STEER_CH] = 172 + (now / 5) % 1640;
+    c[THR_CH] = thrSteps[(now / 1000) % 4];
+  }
+  uint8_t out[26];
+  out[0] = CRSF_SYNC;
+  out[1] = 24;
+  out[2] = CRSF_TYPE_RC;
+  uint32_t bits = 0;
+  uint8_t nb = 0, o = 3;
+  for (uint8_t i = 0; i < 16; i++) {
+    bits |= (uint32_t)c[i] << nb;
+    nb += 11;
+    while (nb >= 8) { out[o++] = bits & 0xFF; bits >>= 8; nb -= 8; }
+  }
+  out[25] = crc8(out + 2, 23);
+#if TEST_LOOPBACK == 2
+  for (uint8_t i = 0; i < 26; i++) {
+    if (feedByte(out[i])) { lastFrameMs = now; frames++; }
+  }
+#else
+  Serial1.write(out, 26);
+#endif
+}
+
+// BOOT -> DISARMED -> ARMED. Link loss or arm switch low = DISARMED.
+// To arm: link ok, switch seen LOW first, then HIGH, throttle centered, MANUAL mode.
+void updateKill(uint32_t now, bool armHigh) {
+  uint32_t km = killMs;
+  bool active = (killCount > 0) && (int32_t)(now - km) < KILL_HOLD_MS;
+  if (active) killLatched = true;
+  else if (killLatched && !armHigh) killLatched = false;   // radio operator acknowledged
+}
+
+void updateState(uint32_t now, bool linkOk, int thrPct, bool armHigh, bool modeAuto) {
+  if (state == ST_BOOT && now >= BOOT_HOLD_MS) state = ST_DISARMED;
+  if (killLatched) { if (state != ST_BOOT) state = ST_DISARMED; sawArmLow = false; return; }
+  if (state == ST_BOOT) { sawArmLow = false; return; }
+  if (!linkOk) { state = ST_DISARMED; sawArmLow = false; return; }
+  if (!armHigh) { state = ST_DISARMED; sawArmLow = true; return; }
+  if (state == ST_ARMED) return;
+  if (sawArmLow && thrPct == 0 && !modeAuto) state = ST_ARMED;
+}
+
+int clampPct(int v, int fwdCap, int revCap) {
+  if (v > fwdCap) v = fwdCap;
+  if (v < -revCap) v = -revCap;
+  return v;
+}
+
+void computeOutputs(uint32_t now, bool linkOk, int steerPct, int thrPct, bool modeAuto) {
+  steerUs = NEUTRAL_US;
+  escUs = NEUTRAL_US;
+  source = SRC_NONE;
+  if (killLatched || state != ST_ARMED || !linkOk) return;
+
+  bool override = (steerPct > OVERRIDE_PCT || steerPct < -OVERRIDE_PCT ||
+                   thrPct > OVERRIDE_PCT || thrPct < -OVERRIDE_PCT);
+  int s, t;
+  if (!modeAuto || override) {
+    source = SRC_MANUAL;
+    s = steerPct;
+    t = clampPct(thrPct, FWD_CAP_PCT, REV_CAP_PCT);
+  } else {
+    uint32_t cmdMs = autoCmdMs;          // copy once, then compare
+    uint32_t packed = autoPacked;
+    int32_t age = (int32_t)(now - cmdMs);
+    bool fresh = (autoCmdCount > 0) && age < AUTO_CMD_TIMEOUT_MS;  // age < 0 counts as fresh
+    if (!fresh) { source = SRC_AUTO_STALE; return; }
+    source = SRC_AUTO;
+    s = (int)(packed >> 16) - 1000;
+    t = clampPct((int)(packed & 0xFFFF) - 1000, AUTO_FWD_CAP_PCT, AUTO_REV_CAP_PCT);
+  }
+  if (STEER_INVERT) s = -s;
+  if (THR_INVERT) t = -t;
+  steerUs = NEUTRAL_US + s * STEER_RANGE_US / 100;
+  escUs = NEUTRAL_US + t * ESC_RANGE_US / 100;
+}
+
+const char* stateName() {
+  if (killLatched) return "KILLED  ";
+  if (state == ST_BOOT) return "BOOT    ";
+  if (state == ST_ARMED) return "ARMED   ";
+  return "DISARMED";
+}
+
+const char* sourceName() {
+  switch (source) {
+    case SRC_MANUAL: return "MANUAL";
+    case SRC_AUTO: return "AUTO";
+    case SRC_AUTO_STALE: return "AUTO-NO-CMD";
+    default: return "-";
+  }
+}
+
+void setup() {
+  // Safe outputs first, before anything else
+  steerServo.attach(STEER_PIN);
+  escServo.attach(ESC_PIN);
+  steerServo.writeMicroseconds(NEUTRAL_US);
+  escServo.writeMicroseconds(NEUTRAL_US);
+  Bridge.begin();
+  Bridge.provide("auto_cmd", autoCmd);
+  Bridge.provide("kill", killCmd);
+  Monitor.begin();
+  Serial1.begin(CRSF_BAUD);
+  Monitor.println("drive_fsd started, holding neutral");
+}
+
+void loop() {
+  uint32_t now = millis();
+#if TEST_LOOPBACK
+  if (now - lastTxMs >= 20) { lastTxMs = now; sendFakeFrame(now); }
+#endif
+  while (Serial1.available()) {
+    if (feedByte((uint8_t)Serial1.read())) { lastFrameMs = now; frames++; }
+  }
+  bool linkOk = (frames > 0) && ((now - lastFrameMs) < LINK_TIMEOUT_MS);
+  int steerPct = linkOk ? stickPct(ch[STEER_CH]) : 0;
+  int thrPct = linkOk ? stickPct(ch[THR_CH]) : 0;
+  bool armHigh = linkOk && ch[ARM_CH] > 1500;
+  bool modeAuto = linkOk && ch[MODE_CH] > 1500;
+
+  updateKill(now, armHigh);
+  updateState(now, linkOk, thrPct, armHigh, modeAuto);
+  computeOutputs(now, linkOk, steerPct, thrPct, modeAuto);
+  steerServo.writeMicroseconds(steerUs);
+  escServo.writeMicroseconds(escUs);
+  steerServo.tick(micros());
+  escServo.tick(micros());
+
+  if (now - lastStatusMs >= STATUS_MS) {
+    lastStatusMs = now;
+    // To Linux: state (0 boot,1 disarmed,2 armed), source (0 none,1 manual,2 auto,3 auto no cmd),
+    // link ok, steering us, ESC us, mode switch AUTO, arm switch high, stick steer %, stick throttle %, kill latched
+    Bridge.notify("drive_status", (int32_t)state, (int32_t)source, linkOk, (int32_t)steerUs, (int32_t)escUs,
+                  modeAuto, armHigh, (int32_t)steerPct, (int32_t)thrPct, killLatched);
+  }
+
+  if (now - lastPrintMs >= 250) {
+    lastPrintMs = now;
+    Monitor.print(stateName());
+    Monitor.print(linkOk ? " link=OK   " : " link=LOST ");
+    Monitor.print(modeAuto ? "mode=AUTO   " : "mode=MANUAL ");
+    Monitor.print("src=");
+    Monitor.print(sourceName());
+    Monitor.print(" servo_us=");
+    Monitor.print(steerUs);
+    Monitor.print(" esc_us=");
+    Monitor.println(escUs);
+  }
+}

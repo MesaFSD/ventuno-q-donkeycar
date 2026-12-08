@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MesaFSD Drive Station</title>
+<link rel="stylesheet" href="https://api.fontshare.com/css?f%5B%5D=switzer@400,500,600,700&display=swap">
+<style>
+  /* Colors follow mesafsd.com: gray-950 base, gray-900 panels, #00BFB4 teal. */
+  :root {
+    --bg: #030712; --panel: #0b111c; --head: #111827; --raised: #161f2e;
+    --line: #1f2937; --line2: #2b3646; --text: #f3f4f6; --muted: #9ca3af; --dim: #6b7280; --faint: #374151;
+    --teal: #00BFB4; --teal-hi: #00d4c8; --teal-lo: #009a91; --teal-bg: rgba(0, 191, 180, .10);
+    --red: #e5484d; --red-hi: #f0565b; --red-lo: #b8282e; --amber: #f5a524;
+    --sans: Switzer, Inter, "Segoe UI", system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.4 var(--sans); -webkit-font-smoothing: antialiased; }
+  .shell { display: grid; grid-template-rows: 48px 1fr 28px; min-height: 100vh; }
+
+  /* Top bar */
+  .top { display: flex; align-items: center; gap: 16px; padding: 0 16px; background: var(--head); border-bottom: 1px solid var(--line); }
+  .top img { height: 26px; display: block; }
+  .top .title { font-weight: 600; font-size: 15px; letter-spacing: -.01em; }
+  .top .crumb { color: var(--dim); font: 12px var(--mono); }
+  .top .sep { width: 1px; height: 20px; background: var(--line2); }
+  .top .right { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+  .ind { display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px; border: 1px solid var(--line2);
+         border-radius: 999px; font: 500 11px var(--mono); letter-spacing: .04em; color: var(--muted); }
+  .ind i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+  .ind.ok i { background: var(--teal); } .ind.bad i { background: var(--red); } .ind.warn i { background: var(--amber); }
+  .ind.bad { color: var(--text); border-color: rgba(229, 72, 77, .5); }
+
+  /* Layout */
+  .main { display: grid; grid-template-columns: 320px minmax(0, 1fr) 320px; gap: 8px; padding: 8px; align-items: start; }
+  .col { display: grid; gap: 8px; }
+  @media (max-width: 1180px) { .main { grid-template-columns: 300px minmax(0, 1fr); } .col.r { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 760px) { .main { grid-template-columns: 1fr; } .col.r { grid-template-columns: 1fr; } .top .crumb, .top .sep, .tabs kbd { display: none; } .top .ind:not(.bad) { display: none; } }
+
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .ph { display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0 12px;
+        background: var(--head); border-bottom: 1px solid var(--line); }
+  .ph b { font: 600 11px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .ph span { font: 11px var(--mono); color: var(--dim); }
+  .pb { padding: 12px; }
+
+  /* Kill switch */
+  .hazard { height: 6px; background: repeating-linear-gradient(-45deg, #f5a524 0 10px, #111827 10px 20px); }
+  .kill { width: 100%; height: 172px; border: 0; border-radius: 6px; cursor: pointer; color: #fff; text-align: left;
+          background: var(--red); box-shadow: inset 0 -4px 0 var(--red-lo), 0 0 0 1px var(--red-lo);
+          display: grid; align-content: space-between; padding: 14px 16px 16px; font-family: var(--sans);
+          transition: background .08s, transform .05s; user-select: none; }
+  .kill:hover { background: var(--red-hi); }
+  .kill:active { transform: translateY(2px); box-shadow: inset 0 -2px 0 var(--red-lo), 0 0 0 1px var(--red-lo); }
+  .kill:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  .kill .k1 { display: flex; justify-content: space-between; font: 600 11px var(--mono); letter-spacing: .08em; opacity: .85; }
+  .kill .k2 { font-weight: 700; font-size: 58px; line-height: .9; letter-spacing: -.03em; }
+  .kill .k3 { font-size: 13px; opacity: .9; }
+  kbd { font: 600 11px var(--mono); padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,.5); }
+  .kill:disabled { background: var(--raised); color: var(--dim); box-shadow: inset 0 0 0 1px var(--line2); cursor: not-allowed; transform: none; }
+  .kill:disabled kbd { border-color: var(--faint); }
+  .killed { border: 1px solid var(--red); border-radius: 6px; padding: 14px 16px; background: rgba(229, 72, 77, .08); }
+  .killed .kt { font-weight: 700; font-size: 34px; letter-spacing: -.02em; color: var(--red); line-height: 1; }
+  .killed .ks { color: var(--muted); font-size: 13px; margin: 6px 0 12px; }
+  .steps { list-style: none; display: grid; gap: 6px; margin-bottom: 14px; counter-reset: s; }
+  .steps li { display: grid; grid-template-columns: 20px 1fr auto; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); }
+  .steps li::before { counter-increment: s; content: counter(s); font: 600 11px var(--mono); width: 18px; height: 18px; display: grid;
+          place-items: center; border-radius: 4px; background: var(--raised); color: var(--dim); }
+  .steps li.done { color: var(--text); } .steps li.done::before { background: var(--teal); color: #031312; }
+  .steps li em { font: 11px var(--mono); font-style: normal; color: var(--dim); }
+  .hold { position: relative; width: 100%; height: 40px; border-radius: 6px; border: 1px solid var(--line2); background: var(--raised);
+          color: var(--text); font: 600 13px var(--sans); cursor: pointer; overflow: hidden; user-select: none; }
+  .hold span { position: relative; z-index: 1; }
+  .hold .fill { position: absolute; inset: 0; width: 0; background: rgba(0, 191, 180, .25); }
+  .hold:disabled { color: var(--dim); cursor: default; }
+  .note { margin-top: 10px; font-size: 12px; color: var(--dim); line-height: 1.45; }
+
+  /* Preflight */
+  .pre { display: grid; }
+  .pr { display: grid; grid-template-columns: 10px 1fr auto; gap: 10px; align-items: center; height: 34px; padding: 0 12px;
+        border-bottom: 1px solid var(--line); font-size: 13px; }
+  .pr:last-child { border-bottom: 0; }
+  .pr i { width: 8px; height: 8px; border-radius: 2px; background: var(--faint); }
+  .pr.ok i { background: var(--teal); } .pr.warn i { background: var(--amber); } .pr.bad i { background: var(--red); }
+  .pr.na { color: var(--dim); }
+  .pr em { font: 12px var(--mono); font-style: normal; color: var(--muted); }
+  .pr.bad em { color: var(--red); }
+  .go { margin: 12px; height: 40px; border-radius: 6px; display: grid; place-items: center; font: 600 13px var(--sans);
+        letter-spacing: .06em; text-transform: uppercase; border: 1px dashed var(--line2); color: var(--dim); }
+  .go.yes { border: 0; background: var(--teal); color: #031312; }
+  .go.stop { border: 0; background: var(--red); color: #fff; }
+
+  /* State */
+  .state { display: grid; grid-template-columns: 4px 1fr auto; gap: 16px; align-items: center; padding: 16px 16px 16px 0; }
+  .state .bar { align-self: stretch; background: var(--faint); border-radius: 0 3px 3px 0; }
+  .state .lbl { font: 11px var(--mono); color: var(--dim); letter-spacing: .06em; }
+  .state .big { font-weight: 700; font-size: 40px; line-height: 1.05; letter-spacing: -.025em; margin-top: 2px; }
+  .state .sub { color: var(--muted); margin-top: 4px; font-size: 13px; }
+  .seg { display: inline-grid; grid-auto-flow: column; border: 1px solid var(--line2); border-radius: 6px; overflow: hidden; }
+  .seg div { padding: 8px 14px; font: 600 12px var(--mono); letter-spacing: .04em; color: var(--dim); background: var(--panel); }
+  .seg div + div { border-left: 1px solid var(--line2); }
+  .seg div.on { background: var(--teal); color: #031312; }
+  .seg div.on.m { background: #e5e7eb; color: #0b111c; }
+
+  /* Plot */
+  .plot { position: relative; height: 290px; }
+  canvas { display: block; width: 100%; height: 100%; }
+  .legend { display: flex; gap: 14px; font: 11px var(--mono); color: var(--muted); }
+  .legend i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin-right: 6px; }
+
+  /* Output sliders (Blender-style fields) */
+  .fields { display: grid; gap: 10px; }
+  .field .fl { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .field .fl b { font: 600 12px var(--mono); color: var(--text); }
+  .track { position: relative; height: 26px; border-radius: 5px; background: var(--raised); border: 1px solid var(--line2); overflow: hidden; }
+  .track .c { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--line2); }
+  .track .f { position: absolute; top: 3px; bottom: 3px; background: var(--teal); border-radius: 3px; transition: left .1s linear, width .1s linear; }
+  .track .f.rev { background: var(--amber); }
+  .track .cap { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed var(--dim); }
+  .scale { display: flex; justify-content: space-between; font: 10px var(--mono); color: var(--dim); margin-top: 4px; }
+
+  /* Radio */
+  .pad { position: relative; width: 100%; aspect-ratio: 1; max-width: 220px; margin: 0 auto; border: 1px solid var(--line2);
+         border-radius: 6px; background-color: var(--raised);
+         background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
+         background-size: 10% 10%; background-position: -1px -1px; }
+  .pad .h, .pad .v { position: absolute; background: var(--faint); }
+  .pad .h { left: 0; right: 0; top: 50%; height: 1px; } .pad .v { top: 0; bottom: 0; left: 50%; width: 1px; }
+  .pad .dz { position: absolute; left: 50%; top: 50%; width: 10%; height: 10%; transform: translate(-50%, -50%); border: 1px dashed var(--dim); }
+  .dot { position: absolute; width: 14px; height: 14px; border-radius: 50%; background: var(--teal); border: 2px solid #031312;
+         transform: translate(-50%, -50%); transition: left .1s linear, top .1s linear; }
+  .dot.ovr { background: var(--amber); }
+  .padlbl { display: flex; justify-content: space-between; max-width: 220px; margin: 6px auto 0; font: 11px var(--mono); color: var(--dim); }
+  .sw { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; margin-top: 10px; font-size: 13px; color: var(--muted); }
+  .sw small { display: block; font: 11px var(--mono); color: var(--dim); }
+
+  /* Computer */
+  .zones { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .zc { position: relative; height: 120px; border-radius: 5px; background: var(--raised); border: 1px solid var(--line2); overflow: hidden; }
+  .zc .zf { position: absolute; left: 0; right: 0; bottom: 0; background: var(--teal); transition: height .15s linear; }
+  .zc .th { position: absolute; left: 0; right: 0; border-top: 1px dashed; }
+  .zl { display: flex; justify-content: space-between; margin-top: 5px; font: 11px var(--mono); color: var(--dim); }
+  .zl b { color: var(--text); font-weight: 600; }
+  .empty { height: 120px; display: grid; place-items: center; border: 1px dashed var(--line2); border-radius: 5px; color: var(--dim); font-size: 12px; text-align: center; padding: 0 16px; }
+  .kv { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  .kv div { background: var(--raised); border: 1px solid var(--line2); border-radius: 5px; padding: 8px 10px; }
+  .kv small { display: block; font: 11px var(--mono); color: var(--dim); }
+  .kv b { font: 600 20px var(--mono); }
+  .why { margin-top: 8px; font: 12px var(--mono); color: var(--muted); padding: 8px 10px; border-left: 2px solid var(--teal); background: var(--raised); border-radius: 0 5px 5px 0; min-height: 34px; }
+
+  /* Tabs */
+  .tabs { display: flex; height: 100%; margin-left: 8px; }
+  .tabs button { height: 100%; padding: 0 14px; border: 0; background: none; color: var(--muted); font: 500 13px var(--sans);
+         cursor: pointer; border-bottom: 2px solid transparent; }
+  .tabs button:hover { color: var(--text); }
+  .tabs button.on { color: var(--text); border-bottom-color: var(--teal); }
+  .tabs button kbd { margin-left: 6px; border-color: var(--line2); color: var(--dim); font-size: 10px; }
+
+  /* System view */
+  .sys { grid-column: 2 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; align-items: start; }
+  .sys .wide { grid-column: 1 / -1; } .sys .two { grid-column: span 2; }
+  @media (max-width: 1180px) { .sys { grid-template-columns: 1fr 1fr; } .sys .two { grid-column: 1 / -1; } }
+  @media (max-width: 760px) { .sys { grid-column: 1 / -1; grid-template-columns: 1fr; }
+    .hl { grid-template-columns: 4px 1fr; } .hl .facts { grid-column: 2; justify-content: start; text-align: left; } .rates { grid-template-columns: 1fr; } }
+  [hidden] { display: none !important; }
+  .hl { display: grid; grid-template-columns: 4px 1fr auto; gap: 16px; align-items: center; padding: 14px 16px 14px 0; }
+  .hl .bar { align-self: stretch; border-radius: 0 3px 3px 0; background: var(--faint); }
+  .hl .big { font-weight: 700; font-size: 28px; letter-spacing: -.02em; }
+  .hl .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .facts { display: grid; grid-auto-flow: column; gap: 24px; text-align: right; }
+  .facts small { display: block; font: 11px var(--mono); color: var(--dim); }
+  .facts b { font: 600 14px var(--mono); }
+  .num { font: 600 34px var(--mono); letter-spacing: -.02em; line-height: 1; }
+  .num small { font-size: 14px; color: var(--muted); font-weight: 500; margin-left: 4px; }
+  .num.warn { color: var(--amber); } .num.bad { color: var(--red); }
+  .rowkv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+  .rowkv div { background: var(--raised); border: 1px solid var(--line2); border-radius: 5px; padding: 7px 9px; }
+  .rowkv small { display: block; font: 11px var(--mono); color: var(--dim); }
+  .rowkv b { font: 600 15px var(--mono); }
+  .rowkv b.warn { color: var(--amber); } .rowkv b.bad { color: var(--red); }
+  .spark { height: 64px; margin-top: 12px; }
+  .cores { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; height: 64px; margin-top: 12px; align-items: end; }
+  .core { position: relative; height: 100%; background: var(--raised); border: 1px solid var(--line2); border-radius: 3px; overflow: hidden; }
+  .core i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--teal); transition: height .3s; }
+  .core i.warn { background: var(--amber); }
+  .corel { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; font: 10px var(--mono); color: var(--dim); text-align: center; margin-top: 4px; }
+  .meter { margin-top: 4px; }
+  .meter + .meter { margin-top: 14px; }
+  .meter .fl { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .meter .fl b { font: 600 12px var(--mono); color: var(--text); }
+  .mtrack { height: 10px; border-radius: 3px; background: var(--raised); border: 1px solid var(--line2); overflow: hidden; }
+  .mtrack i { display: block; height: 100%; background: var(--teal); transition: width .3s; }
+  .mtrack i.warn { background: var(--amber); } .mtrack i.bad { background: var(--red); }
+  .sig { display: inline-grid; grid-auto-flow: column; gap: 3px; align-items: end; height: 30px; margin-left: 12px; vertical-align: -4px; }
+  .sig i { width: 6px; background: var(--faint); border-radius: 1px; }
+  .sig i.on { background: var(--teal); } .sig.warn i.on { background: var(--amber); } .sig.bad i.on { background: var(--red); }
+  .rates { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .rate { background: var(--raised); border: 1px solid var(--line2); border-radius: 5px; padding: 10px 12px; }
+  .rate small { display: block; font: 11px var(--mono); color: var(--dim); }
+  .rate b { font: 600 22px var(--mono); }
+  .rate b.warn { color: var(--amber); } .rate b.bad { color: var(--red); }
+  .rate em { display: block; font: 11px var(--mono); font-style: normal; color: var(--dim); margin-top: 2px; }
+
+  /* Status bar */
+  .bot { display: flex; align-items: center; gap: 18px; padding: 0 12px; background: var(--head); border-top: 1px solid var(--line);
+         font: 11px var(--mono); color: var(--dim); white-space: nowrap; overflow: hidden; }
+  .bot b { color: var(--muted); font-weight: 500; }
+  .bot .r { margin-left: auto; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="top">
+    <img alt="FSD" src="data:image/png;base64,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">
+    <div class="title">Drive Station</div>
+    <div class="sep"></div>
+    <div class="crumb">donkey car / drive_fsd</div>
+    <nav class="tabs"><button id="tDrive" class="on">Drive<kbd>1</kbd></button><button id="tSys">System<kbd>2</kbd></button></nav>
+    <div class="right">
+      <div class="ind" id="iStm"><i></i>STM32</div>
+      <div class="ind" id="iRc"><i></i>RADIO</div>
+      <div class="ind" id="iNet"><i></i><span id="lat">-- ms</span></div>
+    </div>
+  </header>
+
+  <main class="main">
+    <div class="col">
+      <section class="panel">
+        <div class="hazard"></div>
+        <div class="ph"><b>Kill switch</b><span id="killMeta">software</span></div>
+        <div class="pb" id="killBox"></div>
+      </section>
+
+      <section class="panel">
+        <div class="ph"><b>Preflight</b><span id="preCount">0 / 0</span></div>
+        <div class="pre" id="pre"></div>
+        <div class="go" id="go">Not ready</div>
+      </section>
+    </div>
+
+    <div class="col vd">
+      <section class="panel">
+        <div class="state">
+          <div class="bar" id="sBar"></div>
+          <div>
+            <div class="lbl">VEHICLE STATE</div>
+            <div class="big" id="sBig">Connecting</div>
+            <div class="sub" id="sSub">Waiting for the board</div>
+          </div>
+          <div class="seg"><div id="mMan">MANUAL</div><div id="mAuto">AUTO</div></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="ph"><b>Outputs, last 30 s</b>
+          <div class="legend"><span><i style="background:var(--teal)"></i>steering</span><span><i style="background:#e5e7eb"></i>esc</span></div>
+        </div>
+        <div class="plot"><canvas id="plot"></canvas></div>
+      </section>
+
+      <section class="panel">
+        <div class="ph"><b>Outputs, now</b><span id="driver">driver -</span></div>
+        <div class="pb fields">
+          <div class="field">
+            <div class="fl"><span>Steering servo</span><b id="stV">----</b></div>
+            <div class="track"><div class="c"></div><div class="f" id="stF"></div></div>
+            <div class="scale"><span>1100 L</span><span>1500</span><span>R 1900</span></div>
+          </div>
+          <div class="field">
+            <div class="fl"><span>ESC throttle</span><b id="esV">----</b></div>
+            <div class="track" id="esT"><div class="c"></div><div class="f" id="esF"></div></div>
+            <div class="scale"><span>1000 REV</span><span>1500</span><span>FWD 2000</span></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="col r vd">
+      <section class="panel">
+        <div class="ph"><b>Radio</b><span>right stick</span></div>
+        <div class="pb">
+          <div class="pad"><div class="h"></div><div class="v"></div><div class="dz"></div><div class="dot" id="dot" style="left:50%;top:50%"></div></div>
+          <div class="padlbl"><span id="sx">steer --</span><span id="sy">throttle --</span></div>
+          <div class="sw"><div>Arm<small>SA</small></div><div class="seg"><div id="aSafe">SAFE</div><div id="aArm">ARM</div></div></div>
+          <div class="sw"><div>Mode<small>SB</small></div><div class="seg"><div id="rMan">MANUAL</div><div id="rAuto">AUTO</div></div></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="ph"><b>Computer</b><span id="lmode">--</span></div>
+        <div class="pb">
+          <div id="zones"></div>
+          <div class="kv">
+            <div><small>cmd steer</small><b id="cS">--</b></div>
+            <div><small>cmd throttle</small><b id="cT">--</b></div>
+          </div>
+          <div class="why" id="why">--</div>
+        </div>
+      </section>
+    </div>
+
+    <div class="sys" id="vSys" hidden>
+      <section class="panel wide">
+        <div class="hl">
+          <div class="bar" id="hBar"></div>
+          <div><div class="big" id="hBig">Checking board</div><div class="sub" id="hSub">--</div></div>
+          <div class="facts">
+            <div><small>host</small><b id="fHost">--</b></div>
+            <div><small>address</small><b id="fIp">--</b></div>
+            <div><small>board up</small><b id="fUp">--</b></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="ph"><b>Temperature</b><span>hottest sensor</span></div>
+        <div class="pb">
+          <div class="num" id="tCpu">--<small>°C CPU</small></div>
+          <div class="spark"><canvas id="tSpark"></canvas></div>
+          <div class="rowkv">
+            <div><small>GPU</small><b id="tGpu">--</b></div>
+            <div><small>NPU</small><b id="tNpu">--</b></div>
+            <div><small>RAM</small><b id="tMem">--</b></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="ph"><b>CPU</b><span id="cLoad">load --</span></div>
+        <div class="pb">
+          <div class="num" id="cTot">--<small>% busy</small></div>
+          <div class="cores" id="cores"></div>
+          <div class="corel" id="corel"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="ph"><b>Wi-Fi</b><span id="wIf">--</span></div>
+        <div class="pb">
+          <div class="num" id="wDbm">--<small>dBm</small><span class="sig" id="wSig"><i style="height:25%"></i><i style="height:50%"></i><i style="height:75%"></i><i style="height:100%"></i></span></div>
+          <div class="rowkv">
+            <div><small>quality</small><b id="wQ">--</b></div>
+            <div><small>dashboard</small><b id="wLat">--</b></div>
+            <div><small>rating</small><b id="wRate">--</b></div>
+          </div>
+          <div class="note">Below about -70 dBm the dashboard kill gets slow. The radio SA switch does not use Wi-Fi.</div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="ph"><b>Memory and storage</b><span></span></div>
+        <div class="pb">
+          <div class="meter"><div class="fl"><span>RAM</span><b id="mTxt">--</b></div><div class="mtrack"><i id="mBar"></i></div></div>
+          <div class="meter"><div class="fl"><span>Disk</span><b id="dTxt">--</b></div><div class="mtrack"><i id="dBar"></i></div></div>
+          <div class="note">Camera recordings and rosbags fill the disk quickly.</div>
+        </div>
+      </section>
+
+      <section class="panel two">
+        <div class="ph"><b>Links</b><span>messages per second</span></div>
+        <div class="pb rates">
+          <div class="rate"><small>STM32 status</small><b id="rStm">--</b><em>expect 10 Hz</em></div>
+          <div class="rate"><small>Linux control loop</small><b id="rLoop">--</b><em>expect about 20 Hz</em></div>
+          <div class="rate"><small>last STM32 report</small><b id="rAge">--</b><em>under 200 ms is good</em></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="bot">
+    <span>state <b id="bState">--</b></span>
+    <span>mode <b id="bMode">--</b></span>
+    <span>linux <b id="bLinux">--</b></span>
+    <span>up <b id="bUp">--</b></span>
+    <span>cpu <b id="bTemp">--</b></span>
+    <span class="r">Space or Esc = kill · Radio SA switch always works</span>
+  </footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const col = { teal: "#00BFB4", red: "#e5484d", amber: "#f5a524", faint: "#374151", text: "#f3f4f6", muted: "#9ca3af" };
+let last = null, online = false, killPending = 0;
+const hist = [];               // [t, steer_us, esc_us]
+const HIST_S = 30;
+
+function ind(el, cls) { el.className = "ind" + (cls ? " " + cls : ""); }
+function seg(a, b, onA, onB, manualStyle) {
+  a.className = onA ? "on" + (manualStyle ? " m" : "") : "";
+  b.className = onB ? "on" : "";
+}
+
+/* ---------- Kill switch ---------- */
+async function post(path) {
+  try { await fetch(path, { method: "POST", cache: "no-store" }); return true; } catch (e) { return false; }
+}
+async function doKill() {
+  if (!online) return;
+  killPending = Date.now();
+  renderKill();                         // show it at once, before the board confirms
+  await post("/api/kill");
+}
+let holdT = null, holdStart = 0;
+function startHold(btn) {
+  holdStart = Date.now();
+  const fill = btn.querySelector(".fill");
+  holdT = setInterval(async () => {
+    const p = Math.min(1, (Date.now() - holdStart) / 1200);
+    fill.style.width = (p * 100) + "%";
+    if (p >= 1) { clearInterval(holdT); holdT = null; await post("/api/kill_release"); killPending = 0; }
+  }, 30);
+}
+function stopHold(btn) {
+  if (holdT) { clearInterval(holdT); holdT = null; }
+  const f = btn.querySelector(".fill"); if (f) f.style.width = "0";
+}
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" || e.code === "Escape") { e.preventDefault(); doKill(); }
+});
+
+function renderKill() {
+  const d = last || {}, s = d.stm || {}, k = d.kill || {};
+  const stmKilled = online && s.killed;
+  const requested = k.requested || (killPending && Date.now() - killPending < 1500);
+  const box = $("killBox");
+  if (!online) {
+    $("killMeta").textContent = "offline";
+    if (box.dataset.mode === "offline") return;
+    box.dataset.mode = "offline";
+    box.innerHTML = `<button class="kill" disabled><div class="k1"><span>DASHBOARD OFFLINE</span></div>
+      <div class="k2">KILL</div><div class="k3">Unavailable. Use the radio: flip SA to SAFE.</div></button>`;
+    return;
+  }
+  if (!requested && !stmKilled) {
+    if (box.dataset.mode !== "ready") {
+      box.dataset.mode = "ready";
+      box.innerHTML = `<button class="kill" id="killBtn"><div class="k1"><span>STOP MOTOR</span><span><kbd>Space</kbd></span></div>
+        <div class="k2">KILL</div><div class="k3">Neutral output and disarm. Latches until reset.</div></button>
+        <div class="note">Software stop over Wi-Fi. It is not a hardware E-stop: it cannot cut motor power if the board or network fails.</div>`;
+      $("killBtn").addEventListener("pointerdown", e => { e.preventDefault(); doKill(); });
+      $("killBtn").addEventListener("keydown", e => { if (e.code === "Enter") doKill(); });
+    }
+    $("killMeta").textContent = "armed";
+    return;
+  }
+  $("killMeta").textContent = "latched";
+  const t1 = !requested, t2 = !stmKilled;
+  if (box.dataset.mode !== "killed") {
+    box.dataset.mode = "killed";
+    box.innerHTML = `<div class="killed">
+        <div class="kt">KILLED</div>
+        <div class="ks" id="kSub"></div>
+        <ol class="steps">
+          <li id="kS1">Release on dashboard<em id="kE1"></em></li>
+          <li id="kS2">Flip SA to SAFE on the radio<em id="kE2"></em></li>
+          <li>Center throttle, flip SA to ARM<em></em></li>
+        </ol>
+        <button class="hold" id="holdBtn"><div class="fill"></div><span id="holdTxt"></span></button>
+      </div>`;
+    const hb = $("holdBtn");
+    hb.addEventListener("pointerdown", () => { if (!hb.disabled) startHold(hb); });
+    ["pointerup", "pointerleave", "pointercancel"].forEach(ev => hb.addEventListener(ev, () => stopHold(hb)));
+  }
+  $("kSub").textContent = stmKilled ? "STM32 confirms: outputs neutral, disarmed." : requested ? "Sending kill to the STM32..." : "Kill cleared.";
+  $("kS1").className = t1 ? "done" : ""; $("kE1").textContent = t1 ? "done" : (k.for_s != null ? k.for_s + " s" : "");
+  $("kS2").className = t2 ? "done" : ""; $("kE2").textContent = t2 ? "done" : (s.arm_high ? "SA is ARM" : "");
+  const hb = $("holdBtn");
+  if (t1 && !holdT) { hb.disabled = true; $("holdTxt").textContent = "Released. Now use the radio."; }
+  else if (!t1) { hb.disabled = false; if (!holdT) $("holdTxt").textContent = "Hold to release kill"; }
+}
+
+/* ---------- Plot ---------- */
+function drawPlot() {
+  const c = $("plot"), r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  if (c.width !== Math.round(r.width * dpr)) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); }
+  const g = c.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = r.width, H = r.height, L = 44, R = 10, T = 10, B = 22;
+  g.clearRect(0, 0, W, H);
+  g.font = "10px ui-monospace, Menlo, Consolas, monospace"; g.textBaseline = "middle";
+  const y = v => T + (2000 - v) / 1000 * (H - T - B);
+  const now = performance.now() / 1000;
+  const x = t => L + (1 - (now - t) / HIST_S) * (W - L - R);
+  for (const v of [1000, 1250, 1500, 1750, 2000]) {
+    g.strokeStyle = v === 1500 ? "#2b3646" : "#1a2230"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(L, Math.round(y(v)) + .5); g.lineTo(W - R, Math.round(y(v)) + .5); g.stroke();
+    g.fillStyle = "#6b7280"; g.textAlign = "right"; g.fillText(v, L - 6, y(v));
+  }
+  g.textAlign = "center";
+  for (let s = 0; s <= HIST_S; s += 10) {
+    const xx = x(now - s);
+    g.strokeStyle = "#1a2230"; g.beginPath(); g.moveTo(Math.round(xx) + .5, T); g.lineTo(Math.round(xx) + .5, H - B); g.stroke();
+    g.fillStyle = "#6b7280"; g.fillText(s ? "-" + s + "s" : "now", xx, H - 9);
+  }
+  const line = (i, color) => {
+    g.strokeStyle = color; g.lineWidth = 1.5; g.beginPath();
+    let started = false;
+    for (const p of hist) { if (p[i] == null) { started = false; continue; } const X = x(p[0]), Y = y(p[i]); started ? g.lineTo(X, Y) : g.moveTo(X, Y); started = true; }
+    g.stroke();
+  };
+  line(2, "#e5e7eb"); line(1, col.teal);
+}
+
+/* ---------- Main render ---------- */
+function render() {
+  const d = last || {}, s = d.stm || {}, L = d.linux || {}, k = d.kill || {};
+  const stm = online && d.stm_age !== null && d.stm_age < 0.6;
+  const link = stm && s.link;
+  const killed = stm && s.killed;
+  const auto = link && s.mode_auto;
+
+  ind($("iStm"), !online ? "" : stm ? "ok" : "bad");
+  ind($("iRc"), !stm ? "" : s.link ? "ok" : "bad");
+  ind($("iNet"), online ? "ok" : "bad");
+
+  // State
+  let st, sub, bar;
+  if (!online) { st = "Offline"; sub = "Dashboard cannot reach the board"; bar = col.red; }
+  else if (!stm) { st = "No STM32"; sub = d.stm_age === null ? "Sketch has not reported yet" : "No report for " + d.stm_age + " s"; bar = col.red; }
+  else if (killed) { st = "Killed"; sub = "Kill switch latched. Outputs neutral."; bar = col.red; }
+  else if (s.state === "BOOT") { st = "Booting"; sub = "Holding neutral for 3 s after power-up"; bar = col.amber; }
+  else if (!s.link) { st = "Radio lost"; sub = "Failsafe: neutral and disarmed"; bar = col.red; }
+  else if (s.state === "DISARMED") { st = "Disarmed"; sub = s.mode_auto ? "Set SB to MANUAL to arm" : "Center throttle, then flip SA to ARM"; bar = col.faint; }
+  else if (s.source === "AUTO") { st = "Auto"; sub = "Computer is driving. Move a stick to take over."; bar = col.teal; }
+  else if (s.source === "AUTO-NO-CMD") { st = "Auto, no commands"; sub = "Linux is silent: holding neutral"; bar = col.amber; }
+  else { st = "Manual"; sub = "Armed. Radio is driving."; bar = "#e5e7eb"; }
+  $("sBig").textContent = st; $("sSub").textContent = sub; $("sBar").style.background = bar;
+  seg($("mMan"), $("mAuto"), link && !s.mode_auto, auto, true);
+
+  // Preflight
+  const camNeeded = L.mode === "avoid_oak" || L.mode === "avoid_fake";
+  const zonesOk = L.zones && L.zones[1] != null;
+  const rows = [
+    ["Board connection", online ? "ok" : "bad", online ? "online" : "offline"],
+    ["STM32 reporting", !online ? "na" : stm ? "ok" : "bad", stm ? Math.round(d.stm_age * 1000) + " ms" : "--"],
+    ["Kill switch clear", !stm ? "na" : killed || k.requested ? "bad" : "ok", killed ? "KILLED" : k.requested ? "requested" : "clear"],
+    ["Radio link", !stm ? "na" : s.link ? "ok" : "bad", !stm ? "--" : s.link ? "ok" : "lost"],
+    ["Boot hold done", !stm ? "na" : s.state !== "BOOT" ? "ok" : "warn", !stm ? "--" : s.state === "BOOT" ? "wait" : "done"],
+    ["Armed", !link || killed ? "na" : s.state === "ARMED" ? "ok" : "warn", s.state === "ARMED" && !killed ? "yes" : "no"],
+    ["Computer sending", !auto ? "na" : L.sending ? "ok" : "bad", !auto ? "n/a" : L.sending ? "20 Hz" : "silent"],
+    ["Depth camera", !camNeeded ? "na" : zonesOk ? "ok" : "bad", !camNeeded ? "n/a" : zonesOk ? "ok" : "no data"],
+  ];
+  $("pre").innerHTML = rows.map(([t, c, v]) => `<div class="pr ${c}"><i></i><span>${t}</span><em>${v}</em></div>`).join("");
+  const act = rows.filter(r => r[1] !== "na"), okN = act.filter(r => r[1] === "ok").length;
+  $("preCount").textContent = okN + " / " + act.length;
+  const go = $("go");
+  if (killed) { go.className = "go stop"; go.textContent = "Killed"; }
+  else if (act.every(r => r[1] === "ok")) { go.className = "go yes"; go.textContent = auto ? "Ready, auto" : "Ready to drive"; }
+  else { go.className = "go"; go.textContent = "Not ready"; }
+
+  // Outputs
+  const su = stm ? s.steer_us : null, eu = stm ? s.esc_us : null;
+  const setF = (el, us, range) => {
+    if (us == null) { el.style.width = "0"; return; }
+    const p = Math.max(-1, Math.min(1, (us - 1500) / range));
+    el.style.left = (p >= 0 ? 50 : 50 + p * 50) + "%"; el.style.width = Math.abs(p) * 50 + "%";
+    el.classList.toggle("rev", p < 0 && el.id === "esF");
+  };
+  setF($("stF"), su, 400); setF($("esF"), eu, 500);
+  $("stV").textContent = su == null ? "----" : su + " us";
+  $("esV").textContent = eu == null ? "----" : eu + " us";
+  $("driver").textContent = "driver " + (stm ? (killed ? "none (killed)" : s.source === "-" ? "none" : s.source.toLowerCase()) : "-");
+
+  // Radio
+  const sx = link ? s.stick_steer : 0, sy = link ? s.stick_thr : 0;
+  const dot = $("dot");
+  dot.style.left = (50 + sx * .45) + "%"; dot.style.top = (50 - sy * .45) + "%";
+  dot.classList.toggle("ovr", auto && (Math.abs(sx) > 15 || Math.abs(sy) > 15));
+  $("sx").textContent = "steer " + (link ? sx : "--"); $("sy").textContent = "throttle " + (link ? sy : "--");
+  seg($("aSafe"), $("aArm"), link && !s.arm_high, link && s.arm_high, true);
+  seg($("rMan"), $("rAuto"), link && !s.mode_auto, auto, true);
+
+  // Computer
+  $("lmode").textContent = L.mode || "--";
+  $("cS").textContent = L.steer == null ? "--" : (L.steer > 0 ? "+" : "") + L.steer;
+  $("cT").textContent = L.thr == null ? "--" : L.thr + "%";
+  $("why").textContent = L.note || (L.sending ? "sending commands" : "--");
+  const zb = $("zones");
+  if (!L.zones) {
+    if (zb.dataset.m !== "none") { zb.dataset.m = "none"; zb.innerHTML = `<div class="empty">No depth camera in ${L.mode || "this"} mode</div>`; }
+  } else {
+    if (zb.dataset.m !== "z") {
+      zb.dataset.m = "z";
+      zb.innerHTML = `<div class="zones">${["left", "center", "right"].map((n, i) => `<div>
+        <div class="zc"><div class="zf" id="zf${i}"></div>
+          <div class="th" style="bottom:${2.5 / 8 * 100}%;border-color:var(--amber)"></div>
+          <div class="th" style="bottom:${1 / 8 * 100}%;border-color:var(--red)"></div></div>
+        <div class="zl"><span>${n}</span><b id="zv${i}">--</b></div></div>`).join("")}</div>`;
+    }
+    L.zones.forEach((z, i) => {
+      const f = $("zf" + i);
+      if (z == null) { f.style.height = "0"; $("zv" + i).textContent = "--"; return; }
+      f.style.height = Math.min(100, z / 8 * 100) + "%";
+      f.style.background = z < 1 ? col.red : z < 2.5 ? col.amber : col.teal;
+      $("zv" + i).textContent = z.toFixed(1) + " m";
+    });
+  }
+
+  // Status bar
+  $("bState").textContent = stm ? (killed ? "KILLED" : s.state) : "--";
+  $("bMode").textContent = link ? (s.mode_auto ? "auto" : "manual") : "--";
+  $("bLinux").textContent = L.mode || "--";
+  $("bUp").textContent = d.uptime != null ? Math.floor(d.uptime) + " s" : "--";
+
+  renderKill();
+}
+
+let fails = 0;
+async function poll() {
+  const t0 = performance.now();
+  try {
+    const res = await fetch("/api/status", { cache: "no-store" });
+    last = await res.json();
+    online = true; fails = 0;
+    $("lat").textContent = Math.round(performance.now() - t0) + " ms";
+    const s = last.stm || {}, ok = last.stm_age !== null && last.stm_age < 0.6;
+    hist.push([performance.now() / 1000, ok ? s.steer_us : null, ok ? s.esc_us : null]);
+  } catch (e) {
+    if (++fails > 2) { online = false; $("lat").textContent = "offline"; hist.push([performance.now() / 1000, null, null]); }
+  }
+  const cut = performance.now() / 1000 - HIST_S - 1;
+  while (hist.length && hist[0][0] < cut) hist.shift();
+  render();
+  setTimeout(poll, 200);
+}
+
+/* ---------- System tab ---------- */
+let view = "drive", sysd = null;
+const tHist = [];                         // [t, cpuC]
+function setView(v) {
+  view = v;
+  document.querySelectorAll(".vd").forEach(e => e.hidden = v !== "drive");
+  $("vSys").hidden = v !== "sys";
+  $("tDrive").className = v === "drive" ? "on" : ""; $("tSys").className = v === "sys" ? "on" : "";
+  try { localStorage.setItem("fsdView", v); } catch (e) {}
+}
+$("tDrive").onclick = () => setView("drive"); $("tSys").onclick = () => setView("sys");
+document.addEventListener("keydown", e => { if (e.key === "1") setView("drive"); if (e.key === "2") setView("sys"); });
+try { if (localStorage.getItem("fsdView") === "sys") setView("sys"); } catch (e) {}
+
+const lvl = (v, warn, bad, low) => v == null ? "" : (low ? (v <= bad ? "bad" : v <= warn ? "warn" : "") : (v >= bad ? "bad" : v >= warn ? "warn" : ""));
+const fmtUp = s => s == null ? "--" : s >= 86400 ? Math.floor(s / 86400) + "d " + Math.floor(s % 86400 / 3600) + "h" : s >= 3600 ? Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m" : Math.floor(s / 60) + "m " + (s % 60) + "s";
+const deg = v => v == null ? "n/a" : v.toFixed(0) + "°";
+
+function renderSys() {
+  const d = sysd;
+  if (!d) return;
+  const t = d.temps || {}, c = d.cpu || {}, m = d.mem, k = d.disk, w = d.wifi, r = d.rates || {};
+  const memPct = m ? m.used_gb / m.total_gb * 100 : null, dskPct = k ? k.used_gb / k.total_gb * 100 : null;
+  const issues = [];
+  const tl = lvl(t.cpu, 75, 85); if (tl) issues.push([tl, "CPU at " + t.cpu.toFixed(0) + " °C"]);
+  const ml = lvl(memPct, 85, 95); if (ml) issues.push([ml, "RAM " + memPct.toFixed(0) + "% used"]);
+  const dl = lvl(dskPct, 90, 97); if (dl) issues.push([dl, "Disk " + dskPct.toFixed(0) + "% full"]);
+  const wl = w ? lvl(w.signal_dbm, -67, -75, true) : ""; if (wl) issues.push([wl, "Weak Wi-Fi " + w.signal_dbm + " dBm"]);
+  const sl = r.stm == null ? "" : lvl(r.stm, 7, 1, true); if (sl) issues.push([sl, "STM32 status at " + r.stm + " Hz"]);
+  const ll = r.loop == null ? "" : lvl(r.loop, 15, 5, true); if (ll) issues.push([ll, "Control loop at " + r.loop + " Hz"]);
+  const worst = issues.some(i => i[0] === "bad") ? "bad" : issues.length ? "warn" : "";
+  $("hBar").style.background = worst === "bad" ? col.red : worst === "warn" ? col.amber : col.teal;
+  $("hBig").textContent = worst === "bad" ? "Needs attention" : worst === "warn" ? "Watch" : "Healthy";
+  $("hSub").textContent = issues.length ? issues.map(i => i[1]).join(" · ") : "Temperatures, memory, Wi-Fi and links are normal.";
+  $("fHost").textContent = d.host || "--"; $("fIp").textContent = d.ip || "--"; $("fUp").textContent = fmtUp(d.uptime_s);
+
+  $("tCpu").className = "num " + tl;
+  $("tCpu").firstChild.textContent = t.cpu == null ? "n/a" : t.cpu.toFixed(1);
+  [["tGpu", t.gpu], ["tNpu", t.npu], ["tMem", t.mem]].forEach(([id, v]) => { $(id).textContent = deg(v); $(id).className = lvl(v, 75, 85); });
+
+  $("cTot").firstChild.textContent = c.total == null ? "--" : c.total.toFixed(0);
+  $("cTot").className = "num " + lvl(c.total, 90, 101);
+  $("cLoad").textContent = c.load ? "load " + c.load.map(x => x.toFixed(2)).join(" ") : "load --";
+  const cores = c.cores || [];
+  if ($("cores").children.length !== cores.length) {
+    $("cores").innerHTML = cores.map(() => `<div class="core"><i></i></div>`).join("");
+    $("corel").innerHTML = cores.map((_, i) => `<span>${i}</span>`).join("");
+  }
+  cores.forEach((v, i) => { const e = $("cores").children[i].firstChild; e.style.height = (v || 0) + "%"; e.className = v >= 90 ? "warn" : ""; });
+
+  if (w) {
+    $("wIf").textContent = w.iface;
+    $("wDbm").firstChild.textContent = w.signal_dbm.toFixed(0);
+    $("wDbm").className = "num " + wl;
+    const bars = w.signal_dbm >= -55 ? 4 : w.signal_dbm >= -67 ? 3 : w.signal_dbm >= -75 ? 2 : 1;
+    $("wSig").className = "sig " + wl;
+    [...$("wSig").children].forEach((e, i) => e.className = i < bars ? "on" : "");
+    $("wQ").textContent = w.quality.toFixed(0) + "/70";
+    $("wRate").textContent = ["", "poor", "fair", "good", "great"][bars]; $("wRate").className = wl;
+  } else { $("wIf").textContent = "n/a"; $("wDbm").firstChild.textContent = "n/a"; }
+  $("wLat").textContent = $("lat").textContent;
+
+  const meter = (txt, bar, used, total, pct, l) => {
+    $(txt).textContent = used == null ? "n/a" : used.toFixed(1) + " / " + total.toFixed(1) + " GB";
+    $(bar).style.width = (pct || 0) + "%"; $(bar).className = l;
+  };
+  meter("mTxt", "mBar", m && m.used_gb, m && m.total_gb, memPct, ml);
+  meter("dTxt", "dBar", k && k.used_gb, k && k.total_gb, dskPct, dl);
+
+  const rate = (id, v, l) => { $(id).textContent = v == null ? "--" : v.toFixed(1) + " Hz"; $(id).className = l; };
+  rate("rStm", r.stm, sl); rate("rLoop", r.loop, ll);
+  $("rAge").textContent = d.stm_age == null ? "never" : Math.round(d.stm_age * 1000) + " ms";
+  $("rAge").className = d.stm_age == null ? "bad" : lvl(d.stm_age, .2, .6);
+
+  $("bTemp").textContent = t.cpu == null ? "--" : t.cpu.toFixed(0) + " °C";
+}
+
+function drawSpark() {
+  const c = $("tSpark"); if (!c || view !== "sys") return;
+  const r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  if (!r.width) return;
+  if (c.width !== Math.round(r.width * dpr)) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); }
+  const g = c.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = r.width, H = r.height, now = performance.now() / 1000, span = 180;
+  g.clearRect(0, 0, W, H);
+  const lo = 20, hi = 95, y = v => H - 2 - (Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo) * (H - 4);
+  g.setLineDash([3, 3]); g.lineWidth = 1;
+  [[75, "#f5a52466"], [85, "#e5484d66"]].forEach(([v, cl]) => { g.strokeStyle = cl; g.beginPath(); g.moveTo(0, Math.round(y(v)) + .5); g.lineTo(W, Math.round(y(v)) + .5); g.stroke(); });
+  g.setLineDash([]); g.strokeStyle = col.teal; g.lineWidth = 1.5; g.beginPath();
+  tHist.forEach((p, i) => { const X = (1 - (now - p[0]) / span) * W, Y = y(p[1]); i ? g.lineTo(X, Y) : g.moveTo(X, Y); });
+  g.stroke();
+  g.fillStyle = "#6b7280"; g.font = "10px ui-monospace, Menlo, monospace"; g.textBaseline = "bottom"; g.fillText("last 3 min", 2, H - 1);
+}
+
+async function pollSys() {
+  try {
+    const res = await fetch("/api/system", { cache: "no-store" });
+    sysd = await res.json();
+    const tc = sysd.temps && sysd.temps.cpu;
+    if (tc != null) tHist.push([performance.now() / 1000, tc]);
+    while (tHist.length && tHist[0][0] < performance.now() / 1000 - 181) tHist.shift();
+    renderSys();
+  } catch (e) {}
+  setTimeout(pollSys, 1000);
+}
+pollSys();
+(function frame() { if (view === "drive") drawPlot(); drawSpark(); requestAnimationFrame(frame); })();
+poll();
+</script>
+</body>
+</html>
