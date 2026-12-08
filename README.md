@@ -22,7 +22,7 @@ OAK-D-LR camera --(USB)--> Ventuno Q Linux (ROS 2 Jazzy) <--(USB, MAVROS)-- Pixh
 ```
 
 - **Manual mode:** runs entirely on the STM32. Works even if Linux is still booting or crashes.
-- **Auto mode:** ROS 2 sends steering and throttle commands to the STM32 over the Bridge. The STM32 still owns the failsafe.
+- **Auto mode:** Linux sends steering and throttle commands to the STM32 over the Bridge. The STM32 still owns the failsafe.
 
 ## Status
 
@@ -30,19 +30,30 @@ OAK-D-LR camera --(USB)--> Ventuno Q Linux (ROS 2 Jazzy) <--(USB, MAVROS)-- Pixh
 |---|---|
 | ROS 2 Jazzy on the Ventuno Q | Done |
 | Cube Orange+ IMU into ROS 2 (MAVROS) | Done, rate tuning in progress |
-| Manual driving through the STM32 (CRSF in, PWM out, failsafe) | In progress |
-| OAK-D-LR in ROS 2 | Planned |
-| Obstacle detection | Planned |
-| Autonomous driving + obstacle avoidance | Planned |
+| Manual + auto drive firmware (`apps/drive_fsd`): arming, failsafe, caps, auto timeout, kill | Runs on the board with fake radio input. Real RP3, servo and ESC: next |
+| Drive Station dashboard (status, kill switch, board health) | Runs on the board |
+| Obstacle avoidance from depth (left/center/right zones) | Written and simulation-tested, camera not connected yet |
+| OAK-D-LR depth on the Ventuno Q | Code written, untested on hardware |
+| Hardware PWM for servo/ESC (bench version uses software pulses) | Needs pins confirmed |
 
 ## Repo layout
 
 | Folder | What goes there |
 |---|---|
-| `stm32/` | Arduino App Lab apps / sketches for the STM32H5 (manual drive, failsafe, Bridge) |
+| `apps/drive_fsd/` | Main App Lab app: `sketch/` (STM32), `python/` (Linux side), `assets/` copy of the dashboard, `tests/` |
+| `stm32/` | Earlier single-sketch tests (RC read test, first manual drive) |
 | `ros2_ws/src/` | Our ROS 2 packages (drivers, perception, control) |
 | `docs/` | Wiring, setup steps, channel maps, test notes |
 | `scripts/` | Setup and launch helper scripts |
+
+## Running Drive_FSD in App Lab
+
+1. Create an app and add the **WebUI - HTML** brick.
+2. Copy `apps/drive_fsd/sketch/sketch.ino` into the sketch, the files in `apps/drive_fsd/python/` into the python folder, and `apps/drive_fsd/python/index.html` into `assets/index.html`.
+3. In `main.py` pick `MODE`: `sweep` (bench, no camera), `avoid_fake`, or `avoid_oak`.
+4. Run, then open `http://<board-ip>:7000` for the dashboard.
+
+Tests (no board needed): `g++ -std=c++17 -DTEST_LOOPBACK=0 -I. test_auto.cpp` in `apps/drive_fsd/tests/`, and `python3 test_*.py` in `apps/drive_fsd/python/`.
 
 ## Hardware
 
@@ -55,7 +66,8 @@ OAK-D-LR camera --(USB)--> Ventuno Q Linux (ROS 2 Jazzy) <--(USB, MAVROS)-- Pixh
 ## Safety rules
 
 - Test with wheels off the ground after any change to driving code or wiring.
-- Throttle is capped low until failsafe and arming are tested.
+- Throttle is capped low until failsafe and arming are tested (manual 30%, auto 15%, auto never reverses).
+- The dashboard kill switch is a software stop over Wi-Fi. It is not a hardware E-stop. The radio arm switch (SA) is the primary stop.
 - Never commit passwords, Wi-Fi credentials, tokens or NTRIP logins.
 
 ## Team
