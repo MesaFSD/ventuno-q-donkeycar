@@ -2,9 +2,12 @@
 
 ## SSH into the Ventuno Q
 
+**In the lab (TeamInspiration Wi-Fi):**
 ```
-ssh arduino@<board-ip>
+ssh arduino@192.168.0.118
 ```
+
+Other networks: `ssh arduino@<board-ip>`
 
 - **User:** `arduino`
 - **Hostname:** `FSD-VENTUNO` (try `ssh arduino@FSD-VENTUNO.local` if mDNS works on your network)
