@@ -1,5 +1,16 @@
 # Ventuno Q Donkey Car
 
+## SSH into the Ventuno Q
+
+```
+ssh arduino@<board-ip>
+```
+
+- **User:** `arduino`
+- **Hostname:** `FSD-VENTUNO` (try `ssh arduino@FSD-VENTUNO.local` if mDNS works on your network)
+- **IP depends on the network:** phone hotspot `172.20.10.2`, lab Wi-Fi (TeamInspiration) `192.168.0.118`. Run `hostname -I` in the App Lab board terminal (`>_`) to check.
+- **Password:** not stored here (public repo). Ask Marcus or check the private "Ventuno Q doc".
+
 MesaFSD's test platform for moving our autonomy stack off ArduRover and onto our own software running on the **Arduino Ventuno Q**. Everything we build here gets proven on the donkey car first, then moved to the main go-kart for the Autonomous Karting Series (AKS).
 
 ## End goal
