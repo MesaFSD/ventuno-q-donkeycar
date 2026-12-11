@@ -21,7 +21,7 @@
 // 1: jumper D1 to D0, fake frames go out the serial port and come back
 // 0: real use, RP3 TX wire goes to D0
 #ifndef TEST_LOOPBACK
-#define TEST_LOOPBACK 2
+#define TEST_LOOPBACK 0
 #endif
 #define CRSF_BAUD 420000        // ELRS default. Match the RP3 setting.
 #define STEER_CH 0              // right stick left/right (channel 1)   CHECK FRIDAY
@@ -54,23 +54,53 @@
 enum { ST_BOOT, ST_DISARMED, ST_ARMED };
 enum { SRC_NONE, SRC_MANUAL, SRC_AUTO, SRC_AUTO_STALE };  // who is driving right now
 
-// BENCH-ONLY stand-in for servo pulses: software timing in loop().
-// The Servo library does not build on the Ventuno Q. Too jittery for real driving.
-// Friday: replace with hardware PWM once pins/timers are confirmed.
-class PulseOut {
+// Servo-style pulses without the Servo library (it does not build on the Ventuno Q).
+// Once every PULSE_PERIOD_MS, emitPulses() raises both pins together and drops each one
+// after its width, busy-waiting on micros(). Interrupts are paused only during the pulse
+// (max 2 ms) so no other thread can stretch it. Widths are always clamped to 1000..2000 us,
+// so a bug can never send an out-of-range pulse. Stopgap until Zephyr hardware PWM is tested.
+#define PULSE_PERIOD_MS 20
+#define PULSE_MIN_US 1000
+#define PULSE_MAX_US 2000
+#define PULSE_LOCK_IRQ 1        // 1 = pause interrupts during the pulse (steadier). 0 if it causes trouble.
+
+class ServoOut {
  public:
   int pin = -1;
   int us = NEUTRAL_US;
   void attach(int p) { pin = p; pinMode(p, OUTPUT); digitalWrite(p, LOW); }
-  void writeMicroseconds(int u) { us = u; }
-  void tick(uint32_t nowUs) {
-    if (pin < 0) return;
-    digitalWrite(pin, (nowUs % 20000UL) < (uint32_t)us ? HIGH : LOW);
+  void writeMicroseconds(int u) {
+    if (u < PULSE_MIN_US) u = PULSE_MIN_US;
+    if (u > PULSE_MAX_US) u = PULSE_MAX_US;
+    us = u;
   }
 };
 
-PulseOut steerServo;
-PulseOut escServo;
+ServoOut steerServo;
+ServoOut escServo;
+uint32_t lastPulseMs = 0;
+
+void emitPulses(uint32_t nowMs) {
+  if (nowMs - lastPulseMs < PULSE_PERIOD_MS) return;
+  lastPulseMs = nowMs;
+  ServoOut* first = (steerServo.us <= escServo.us) ? &steerServo : &escServo;
+  ServoOut* second = (first == &steerServo) ? &escServo : &steerServo;
+  uint32_t w1 = (uint32_t)first->us, w2 = (uint32_t)second->us;
+  uint32_t guard = 0;   // safety: never spin forever if micros() stops moving
+#if PULSE_LOCK_IRQ
+  noInterrupts();
+#endif
+  uint32_t t0 = micros();
+  digitalWrite(first->pin, HIGH);
+  digitalWrite(second->pin, HIGH);
+  while ((uint32_t)(micros() - t0) < w1 && ++guard < 2000000UL) {}
+  digitalWrite(first->pin, LOW);
+  while ((uint32_t)(micros() - t0) < w2 && ++guard < 2000000UL) {}
+  digitalWrite(second->pin, LOW);
+#if PULSE_LOCK_IRQ
+  interrupts();
+#endif
+}
 
 uint16_t ch[16];
 uint32_t frames = 0;
@@ -315,8 +345,7 @@ void loop() {
   computeOutputs(now, linkOk, steerPct, thrPct, modeAuto);
   steerServo.writeMicroseconds(steerUs);
   escServo.writeMicroseconds(escUs);
-  steerServo.tick(micros());
-  escServo.tick(micros());
+  emitPulses(now);
 
   if (now - lastStatusMs >= STATUS_MS) {
     lastStatusMs = now;

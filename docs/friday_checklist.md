@@ -16,10 +16,13 @@ Wheels OFF the ground for every first test. Radio in hand, arm switch reachable.
 
 ## 2. Edit (CONFIG block of apps/drive_fsd/sketch/sketch.ino)
 - [ ] STEER_CH, THR_CH, ARM_CH, MODE_CH, STEER_PIN, ESC_PIN, CRSF_BAUD
-- [ ] TEST_LOOPBACK 0
-- [ ] Replace bench PulseOut with hardware PWM (Claude writes this once pins are known)
+- [x] TEST_LOOPBACK 0 (now the default)
+- [x] Pulses: emitPulses() sends both pulses every 20 ms, clamped to 1000..2000 us, interrupts paused only during the pulse. If the sketch will not build, set PULSE_LOCK_IRQ 0.
+- [ ] Later: Zephyr hardware PWM
 
 ## 3. Manual test order
+Power-up order: Ventuno running drive_fsd FIRST (sends 1500 us neutral), THEN battery into the ESC and ESC switch on.
+Wiring: servo white -> D3, ESC white -> D5, both blacks -> Ventuno GND, servo red <-> ESC red ONLY (6 V BEC). RP3: TX -> D0, 5V, GND.
 1. [ ] rc_read_test with real RP3 on D0: link OK, sticks move the right channels
 2. [ ] drive_fsd: BOOT 3 s, DISARMED, arm with switch -> ARMED
 3. [ ] Steering direction right? If not STEER_INVERT 1. End points not binding? Lower STEER_RANGE_US.

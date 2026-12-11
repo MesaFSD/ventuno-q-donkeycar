@@ -6,14 +6,20 @@
 
 static uint32_t g_millis = 0;
 uint32_t millis() { return g_millis; }
-uint32_t micros() { return g_millis * 1000UL; }
+static uint32_t g_microExtra = 0;   // advances each call so busy-waits finish
+uint32_t micros() { g_microExtra += 1; return g_millis * 1000UL + g_microExtra; }
+static int g_irqDepth = 0;
+void noInterrupts() { g_irqDepth++; }
+void interrupts() { g_irqDepth--; }
 #define D3 3
 #define D5 5
 #define HIGH 1
 #define LOW 0
 #define OUTPUT 1
 void pinMode(int, int) {}
-void digitalWrite(int, int) {}
+static int g_pinLevel[16] = {0};
+static int g_pulses[16] = {0};
+void digitalWrite(int p, int v) { if (v && !g_pinLevel[p]) g_pulses[p]++; g_pinLevel[p] = v; }
 
 struct FakeSerial {
   std::deque<uint8_t> q;
@@ -185,6 +191,18 @@ int main() {
   CHECK(state == ST_ARMED, "normal re-arm works after kill clears");
   Bridge.killFn(); run(1, CEN, CEN, HI, LO);
   CHECK(killLatched && escUs == 1500, "kill works in MANUAL too");
+
+  // Pulse output
+  escServo.writeMicroseconds(3000);
+  CHECK(escServo.us == 2000, "pulse width clamped to 2000 max");
+  escServo.writeMicroseconds(200);
+  CHECK(escServo.us == 1000, "pulse width clamped to 1000 min");
+  int p3 = g_pulses[D3], p5 = g_pulses[D5];
+  run(1000, CEN, CEN, LO, LO);
+  int n3 = g_pulses[D3] - p3, n5 = g_pulses[D5] - p5;
+  CHECK(n3 >= 45 && n3 <= 51 && n5 >= 45 && n5 <= 51, "about 50 pulses per second on both pins");
+  CHECK(g_pinLevel[D3] == 0 && g_pinLevel[D5] == 0, "both pins low between pulses");
+  CHECK(g_irqDepth == 0, "interrupts always turned back on");
   printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
   return fails;
 }
