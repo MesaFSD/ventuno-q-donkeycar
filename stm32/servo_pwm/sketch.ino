@@ -1,13 +1,12 @@
 // servo_pwm: steering servo test using the chip's HARDWARE PWM timer (no software timing).
 // Type a pulse width (1000-2000) in the Serial Monitor + Enter. c = center (1500).
-// ESC pin D5 is held at 1500 (neutral). Wheels off the ground.
+// DOES NOT TOUCH D5. Unplug the ESC signal wire from D5 before running. Wheels off the ground.
 // Wiring: servo white -> D3, servo black -> GND, servo red -> ESC red (ESC on, for 6 V).
 // The Serial Monitor prints whether hardware PWM started and which period it uses.
 #include <Arduino_RouterBridge.h>
 #include <zephyr/drivers/pwm.h>
 
 #define STEER_PIN D3
-#define ESC_PIN D5
 #define MIN_US 1000
 #define MAX_US 2000
 
@@ -22,7 +21,7 @@ static const pin_size_t srvPwmPins[] = {
   DT_FOREACH_PROP_ELEM(DT_PATH(zephyr_user), pwm_pin_gpios, SRV_PWM_PIN)};
 const int srvPwmCount = sizeof(srvPwm) / sizeof(srvPwm[0]);
 
-int steerIdx = -1, escIdx = -1;
+int steerIdx = -1;
 uint32_t periodUs = 20000;   // 50 Hz. Falls back to shorter periods if the timer cannot do 20 ms.
 int us = 1500;
 char buf[8];
@@ -61,16 +60,13 @@ void setup() {
   Monitor.begin();
   delay(500);
   steerIdx = findIdx(STEER_PIN);
-  escIdx = findIdx(ESC_PIN);
   Monitor.print("PWM channels on this board: ");
   Monitor.println(srvPwmCount);
-  Monitor.print("D3 index: "); Monitor.print(steerIdx);
-  Monitor.print("   D5 index: "); Monitor.println(escIdx);
+  Monitor.print("D3 index: "); Monitor.println(steerIdx);
   if (steerIdx < 0) { Monitor.println("D3 is not a hardware PWM pin here. Stop."); return; }
 
-  // Let the core put the pins in PWM mode first, then change the period.
+  // Let the core put the pin in PWM mode first, then change the period.
   analogWrite(STEER_PIN, 0);
-  if (escIdx >= 0) analogWrite(ESC_PIN, 0);
 
   const uint32_t tryPeriods[4] = {20000, 10000, 5000, 3000};
   for (int k = 0; k < 4; k++) {
@@ -78,7 +74,6 @@ void setup() {
     lastErr = setPulse(steerIdx, 1500);
     if (lastErr == 0) break;
   }
-  if (escIdx >= 0) setPulse(escIdx, 1500);
   Monitor.print("hardware PWM start: result=");
   Monitor.print(lastErr);
   Monitor.print("  period us=");
