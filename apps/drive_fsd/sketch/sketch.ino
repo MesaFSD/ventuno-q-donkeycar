@@ -56,13 +56,11 @@ enum { SRC_NONE, SRC_MANUAL, SRC_AUTO, SRC_AUTO_STALE };  // who is driving righ
 
 // Servo-style pulses without the Servo library (it does not build on the Ventuno Q).
 // Once every PULSE_PERIOD_MS, emitPulses() raises both pins together and drops each one
-// after its width, busy-waiting on micros(). Interrupts are paused only during the pulse
-// (max 2 ms) so no other thread can stretch it. Widths are always clamped to 1000..2000 us,
-// so a bug can never send an out-of-range pulse. Stopgap until Zephyr hardware PWM is tested.
+// after its width, counting calibrated loop turns with interrupts paused (max 2 ms).
+// Widths are always clamped to 1000..2000 us. Stopgap until Zephyr hardware PWM is tested.
 #define PULSE_PERIOD_MS 20
 #define PULSE_MIN_US 1000
 #define PULSE_MAX_US 2000
-#define PULSE_LOCK_IRQ 0        // 0 until checked on the board: micros() may stop while interrupts are paused (pulses too long).
 
 class ServoOut {
  public:
@@ -80,26 +78,52 @@ ServoOut steerServo;
 ServoOut escServo;
 uint32_t lastPulseMs = 0;
 
+// ---- Pulse timing that does not depend on the clock during the pulse ----
+// At startup we measure how many empty loop turns take 1 us (interrupts on, best of 5 runs).
+// Each pulse then pauses interrupts (max 2 ms) and counts loop turns, so no other thread
+// can stretch it and no timer has to keep running while interrupts are off.
+float spinPerUs = 100.0f;
+
+static void spin(uint32_t n) {
+  for (volatile uint32_t i = 0; i < n; i++) {}
+}
+
+void calibrateSpin() {
+  uint32_t n = 10000;
+  uint32_t dt = 0;
+  while (true) {
+    uint32_t t = micros();
+    spin(n);
+    dt = micros() - t;
+    if (dt >= 20000) break;           // long enough to measure well
+    if (n >= (1UL << 30)) return;     // could not measure, keep default
+    n *= 2;
+  }
+  uint32_t best = dt;
+  for (int k = 0; k < 4; k++) {       // best of 5: other threads only make it slower
+    uint32_t t = micros();
+    spin(n);
+    uint32_t d = micros() - t;
+    if (d < best) best = d;
+  }
+  spinPerUs = (float)n / (float)best;
+}
+
 void emitPulses(uint32_t nowMs) {
   if (nowMs - lastPulseMs < PULSE_PERIOD_MS) return;
   lastPulseMs = nowMs;
   ServoOut* first = (steerServo.us <= escServo.us) ? &steerServo : &escServo;
   ServoOut* second = (first == &steerServo) ? &escServo : &steerServo;
-  uint32_t w1 = (uint32_t)first->us, w2 = (uint32_t)second->us;
-  uint32_t guard = 0;   // safety: never spin forever if micros() stops moving
-#if PULSE_LOCK_IRQ
+  uint32_t n1 = (uint32_t)(first->us * spinPerUs);
+  uint32_t n2 = (uint32_t)((second->us - first->us) * spinPerUs);
   noInterrupts();
-#endif
-  uint32_t t0 = micros();
   digitalWrite(first->pin, HIGH);
   digitalWrite(second->pin, HIGH);
-  while ((uint32_t)(micros() - t0) < w1 && ++guard < 2000000UL) {}
+  spin(n1);
   digitalWrite(first->pin, LOW);
-  while ((uint32_t)(micros() - t0) < w2 && ++guard < 2000000UL) {}
+  spin(n2);
   digitalWrite(second->pin, LOW);
-#if PULSE_LOCK_IRQ
   interrupts();
-#endif
 }
 
 uint16_t ch[16];
@@ -322,6 +346,9 @@ void setup() {
   Bridge.provide("auto_cmd", autoCmd);
   Bridge.provide("kill", killCmd);
   Monitor.begin();
+  calibrateSpin();
+  Monitor.print("loop turns per us: ");
+  Monitor.println(spinPerUs);
   Serial1.begin(CRSF_BAUD);
   Monitor.println("drive_fsd started, holding neutral");
 }

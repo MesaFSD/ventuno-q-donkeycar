@@ -17,19 +17,53 @@ uint32_t lastPulseMs = 0;
 uint32_t lastReadMs = 0;
 uint32_t lastPrintMs = 0;
 
-// One 50 Hz frame: both pins high, each drops after its width.
-// Timed with delayMicroseconds() (busy wait on the hardware cycle counter).
+// ---- Pulse timing that does not depend on the clock during the pulse ----
+// At startup we measure how many empty loop turns take 1 us (interrupts on, best of 5 runs).
+// Each pulse then pauses interrupts (max 2 ms) and counts loop turns, so no other thread
+// can stretch it and no timer has to keep running while interrupts are off.
+float spinPerUs = 100.0f;
+
+static void spin(uint32_t n) {
+  for (volatile uint32_t i = 0; i < n; i++) {}
+}
+
+void calibrateSpin() {
+  uint32_t n = 10000;
+  uint32_t dt = 0;
+  while (true) {
+    uint32_t t = micros();
+    spin(n);
+    dt = micros() - t;
+    if (dt >= 20000) break;           // long enough to measure well
+    if (n >= (1UL << 30)) return;     // could not measure, keep default
+    n *= 2;
+  }
+  uint32_t best = dt;
+  for (int k = 0; k < 4; k++) {       // best of 5: other threads only make it slower
+    uint32_t t = micros();
+    spin(n);
+    uint32_t d = micros() - t;
+    if (d < best) best = d;
+  }
+  spinPerUs = (float)n / (float)best;
+}
+
+// One 50 Hz frame: both pins high, each drops after its width. Interrupts paused for <= 2 ms.
 void pulse(int steerUs, int escUs) {
   int a = steerUs < escUs ? steerUs : escUs;
   int b = steerUs < escUs ? escUs : steerUs;
   int pinA = steerUs < escUs ? STEER_PIN : ESC_PIN;
   int pinB = steerUs < escUs ? ESC_PIN : STEER_PIN;
+  uint32_t nA = (uint32_t)(a * spinPerUs);
+  uint32_t nB = (uint32_t)((b - a) * spinPerUs);
+  noInterrupts();
   digitalWrite(STEER_PIN, HIGH);
   digitalWrite(ESC_PIN, HIGH);
-  delayMicroseconds(a);
+  spin(nA);
   digitalWrite(pinA, LOW);
-  if (b > a) delayMicroseconds(b - a);
+  spin(nB);
   digitalWrite(pinB, LOW);
+  interrupts();
 }
 
 void apply(const char* s) {
@@ -51,6 +85,9 @@ void setup() {
   digitalWrite(STEER_PIN, LOW);
   digitalWrite(ESC_PIN, LOW);
   Monitor.begin();
+  calibrateSpin();
+  Monitor.print("loop turns per us: ");
+  Monitor.println(spinPerUs);
   Monitor.println("servo_set ready. Type 1000-2000 and Enter. c = center.");
 }
 
@@ -73,13 +110,9 @@ void loop() {
   }
   if (now - lastPrintMs >= 3000) {
     lastPrintMs = now;
-    // Timing check: how long does a 1000 us wait look to micros()? Should print about 1000.
-    uint32_t t = micros();
-    delayMicroseconds(1000);
-    uint32_t dt = micros() - t;
     Monitor.print("steering us=");
     Monitor.print(us);
-    Monitor.print("   timing check (should be ~1000): ");
-    Monitor.println(dt);
+    Monitor.print("   loop turns per us: ");
+    Monitor.println(spinPerUs);
   }
 }

@@ -7,7 +7,7 @@
 static uint32_t g_millis = 0;
 uint32_t millis() { return g_millis; }
 static uint32_t g_microExtra = 0;   // advances each call so busy-waits finish
-uint32_t micros() { g_microExtra += 1; return g_millis * 1000UL + g_microExtra; }
+uint32_t micros() { g_microExtra += 25000; return g_millis * 1000UL + g_microExtra; }  // big steps: calibration finishes fast
 static int g_irqDepth = 0;
 void noInterrupts() { g_irqDepth++; }
 void interrupts() { g_irqDepth--; }
