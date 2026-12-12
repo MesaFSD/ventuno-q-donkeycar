@@ -62,7 +62,7 @@ enum { SRC_NONE, SRC_MANUAL, SRC_AUTO, SRC_AUTO_STALE };  // who is driving righ
 #define PULSE_PERIOD_MS 20
 #define PULSE_MIN_US 1000
 #define PULSE_MAX_US 2000
-#define PULSE_LOCK_IRQ 1        // 1 = pause interrupts during the pulse (steadier). 0 if it causes trouble.
+#define PULSE_LOCK_IRQ 0        // 0 until checked on the board: micros() may stop while interrupts are paused (pulses too long).
 
 class ServoOut {
  public:

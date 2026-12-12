@@ -9,6 +9,7 @@
 #define START_US 1500
 #define MIN_US 1000
 #define MAX_US 2000
+#define LOCK_IRQ 0      // 1 = pause interrupts during the pulse. 0 = safer if micros() stops while paused.
 
 int us = START_US;
 char buf[8];
@@ -24,7 +25,9 @@ void pulse(int steerUs, int escUs) {
   int pinA = steerUs < escUs ? STEER_PIN : ESC_PIN;
   int pinB = steerUs < escUs ? ESC_PIN : STEER_PIN;
   uint32_t guard = 0;
+#if LOCK_IRQ
   noInterrupts();
+#endif
   uint32_t t0 = micros();
   digitalWrite(STEER_PIN, HIGH);
   digitalWrite(ESC_PIN, HIGH);
@@ -32,7 +35,9 @@ void pulse(int steerUs, int escUs) {
   digitalWrite(pinA, LOW);
   while ((uint32_t)(micros() - t0) < (uint32_t)b && ++guard < 2000000UL) {}
   digitalWrite(pinB, LOW);
+#if LOCK_IRQ
   interrupts();
+#endif
 }
 
 void apply(const char* s) {
