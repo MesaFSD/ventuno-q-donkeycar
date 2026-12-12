@@ -1,5 +1,6 @@
 // servo_pwm: steering servo test using the chip's HARDWARE PWM timer (no software timing).
 // Type a pulse width (1000-2000) in the Serial Monitor + Enter. c = center (1500).
+// Type i to flip the signal (if it comes out upside down: mostly high instead of mostly low).
 // DOES NOT TOUCH D5. Unplug the ESC signal wire from D5 before running. Wheels off the ground.
 // Wiring: servo white -> D3, servo black -> GND, servo red -> ESC red (ESC on, for 6 V).
 // The Serial Monitor prints whether hardware PWM started and which period it uses.
@@ -28,6 +29,7 @@ char buf[8];
 uint8_t len = 0;
 uint32_t lastReadMs = 0, lastPrintMs = 0;
 int lastErr = 0;
+bool flip = false;   // true = invert the output polarity
 
 int findIdx(pin_size_t pin) {
   for (int i = 0; i < srvPwmCount; i++) if (srvPwmPins[i] == pin) return i;
@@ -36,12 +38,18 @@ int findIdx(pin_size_t pin) {
 
 int setPulse(int idx, uint32_t pulseUs) {
   if (idx < 0) return -1;
-  return pwm_set(srvPwm[idx].dev, srvPwm[idx].channel, PWM_USEC(periodUs), PWM_USEC(pulseUs),
-                 srvPwm[idx].flags);
+  pwm_flags_t f = srvPwm[idx].flags;
+  if (flip) f ^= PWM_POLARITY_INVERTED;
+  return pwm_set(srvPwm[idx].dev, srvPwm[idx].channel, PWM_USEC(periodUs), PWM_USEC(pulseUs), f);
 }
 
 void apply(const char* s) {
-  if (s[0] == 'c' || s[0] == 'C') us = 1500;
+  if (s[0] == 'i' || s[0] == 'I') {
+    flip = !flip;
+    Monitor.print("signal flipped: ");
+    Monitor.println(flip ? "INVERTED" : "normal");
+  }
+  else if (s[0] == 'c' || s[0] == 'C') us = 1500;
   else {
     int v = atoi(s);
     if (v == 0) { Monitor.println("type a number 1000-2000, or c"); return; }
@@ -98,6 +106,7 @@ void loop() {
     lastPrintMs = now;
     Monitor.print("steering us="); Monitor.print(us);
     Monitor.print("  period us="); Monitor.print(periodUs);
+    Monitor.print("  flip="); Monitor.print(flip ? "INVERTED" : "normal");
     Monitor.print("  last result="); Monitor.println(lastErr);
   }
 }
