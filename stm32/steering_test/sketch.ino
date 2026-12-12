@@ -1,18 +1,20 @@
-// steering_test: moves ONLY the steering servo, full left / center / full right, no radio needed.
+// steering_test: moves ONLY the steering servo in small steps, no radio needed.
+// 1500 -> down to 1000 (one way) -> up to 2000 (other way) -> back to 1500, STEP_US every HOLD_MS.
+// The Serial Monitor prints each value, so you can see which values move the wheels.
 // ESC pin is held at 1500 (neutral) the whole time. Wheels off the ground anyway.
 // Wiring: servo white -> D3, servo black -> GND, servo red -> ESC red (ESC on, for 6 V).
 #include <Arduino_RouterBridge.h>
 
 #define STEER_PIN D3
 #define ESC_PIN D5
-#define LEFT_US 1100    // full left. Go toward 1000 only if the wheels are not at the end yet.
+#define MIN_US 1000
 #define CENTER_US 1500
-#define RIGHT_US 1900   // full right. Go toward 2000 only if the wheels are not at the end yet.
-#define HOLD_MS 2000    // time at each position
+#define MAX_US 2000
+#define STEP_US 50
+#define HOLD_MS 1500    // time at each value
 
-const int steps[4] = {CENTER_US, LEFT_US, CENTER_US, RIGHT_US};
-const char* names[4] = {"CENTER", "LEFT", "CENTER", "RIGHT"};
-int stepIdx = 0;
+int us = CENTER_US;
+int dir = -1;           // start going down (toward 1000)
 uint32_t stepStartMs = 0;
 uint32_t lastPulseMs = 0;
 
@@ -47,14 +49,14 @@ void loop() {
   uint32_t now = millis();
   if (now - stepStartMs >= HOLD_MS) {
     stepStartMs = now;
-    stepIdx = (stepIdx + 1) % 4;
-    Monitor.print("steering ");
-    Monitor.print(names[stepIdx]);
-    Monitor.print("  us=");
-    Monitor.println(steps[stepIdx]);
+    us += dir * STEP_US;
+    if (us <= MIN_US) { us = MIN_US; dir = 1; }
+    if (us >= MAX_US) { us = MAX_US; dir = -1; }
+    Monitor.print("steering us=");
+    Monitor.println(us);
   }
   if (now - lastPulseMs >= 20) {
     lastPulseMs = now;
-    pulse(steps[stepIdx], CENTER_US);
+    pulse(us, CENTER_US);
   }
 }
