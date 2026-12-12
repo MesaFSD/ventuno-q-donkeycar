@@ -9,7 +9,6 @@
 #define START_US 1500
 #define MIN_US 1000
 #define MAX_US 2000
-#define LOCK_IRQ 0      // 1 = pause interrupts during the pulse. 0 = safer if micros() stops while paused.
 
 int us = START_US;
 char buf[8];
@@ -18,26 +17,19 @@ uint32_t lastPulseMs = 0;
 uint32_t lastReadMs = 0;
 uint32_t lastPrintMs = 0;
 
-// One 50 Hz frame: both pins high, each drops after its width. Interrupts paused for <= 2 ms.
+// One 50 Hz frame: both pins high, each drops after its width.
+// Timed with delayMicroseconds() (busy wait on the hardware cycle counter).
 void pulse(int steerUs, int escUs) {
   int a = steerUs < escUs ? steerUs : escUs;
   int b = steerUs < escUs ? escUs : steerUs;
   int pinA = steerUs < escUs ? STEER_PIN : ESC_PIN;
   int pinB = steerUs < escUs ? ESC_PIN : STEER_PIN;
-  uint32_t guard = 0;
-#if LOCK_IRQ
-  noInterrupts();
-#endif
-  uint32_t t0 = micros();
   digitalWrite(STEER_PIN, HIGH);
   digitalWrite(ESC_PIN, HIGH);
-  while ((uint32_t)(micros() - t0) < (uint32_t)a && ++guard < 2000000UL) {}
+  delayMicroseconds(a);
   digitalWrite(pinA, LOW);
-  while ((uint32_t)(micros() - t0) < (uint32_t)b && ++guard < 2000000UL) {}
+  if (b > a) delayMicroseconds(b - a);
   digitalWrite(pinB, LOW);
-#if LOCK_IRQ
-  interrupts();
-#endif
 }
 
 void apply(const char* s) {
@@ -81,7 +73,13 @@ void loop() {
   }
   if (now - lastPrintMs >= 3000) {
     lastPrintMs = now;
+    // Timing check: how long does a 1000 us wait look to micros()? Should print about 1000.
+    uint32_t t = micros();
+    delayMicroseconds(1000);
+    uint32_t dt = micros() - t;
     Monitor.print("steering us=");
-    Monitor.println(us);
+    Monitor.print(us);
+    Monitor.print("   timing check (should be ~1000): ");
+    Monitor.println(dt);
   }
 }
