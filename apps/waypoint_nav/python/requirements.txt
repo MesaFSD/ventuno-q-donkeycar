@@ -1,0 +1,2 @@
+# Waypoint_Nav_FSD: standard library only for now.
+# Later, for MavlinkPoseSource: pymavlink
