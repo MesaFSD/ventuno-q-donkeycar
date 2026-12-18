@@ -1,6 +1,6 @@
 // servo_sweep: goBILDA 2000-0025-0003 dual mode servo test with HARDWARE PWM on D3. No radio, no ESC.
-// CONTINUOUS 0 (servo in its default position mode): sweeps the full 300 degrees back and forth,
-//   500 -> 2500 -> 500 us, about 4 s each way.
+// CONTINUOUS 0 (servo in its default position mode): sweeps CENTER_US +/- RANGE_US back and forth.
+//   goBILDA: about 0.15 degrees per us, so RANGE_US 150 = about +/- 22 degrees (small, safe for steering).
 // CONTINUOUS 1 (only if the servo was switched to continuous mode with the goBILDA programmer):
 //   spins one way, stops, spins the other way, stops (1000-2000 us, 1500 = stop).
 // Power: servo red/black from the bench supply (6 V), supply minus also to Ventuno GND. White -> D3.
@@ -11,6 +11,9 @@
 #define CONTINUOUS 0
 #define STEER_PIN D3
 #define PERIOD_US 20000
+#define CENTER_US 1500   // straight wheels (adjust after mounting)
+#define RANGE_US 150     // sweep CENTER +/- this. Start small; raise slowly until full lock, no straining
+#define STEP_US 3        // change per 20 ms. 3 -> about 2 s from one end to the other
 
 #define SRV_PWM_SPEC(n, p, i) PWM_DT_SPEC_GET_BY_IDX(n, i),
 #define SRV_PWM_PIN(n, p, i)                                                              \
@@ -43,7 +46,7 @@ void setup() {
   int r = setPulse(1500);
   Monitor.print("servo_sweep start, result=");
   Monitor.print(r);
-  Monitor.println(CONTINUOUS ? "  mode=CONTINUOUS (spin)" : "  mode=POSITION (sweep 300 deg)");
+  Monitor.println(CONTINUOUS ? "  mode=CONTINUOUS (spin)" : "  mode=POSITION (small sweep around center)");
 }
 
 void loop() {
@@ -58,9 +61,9 @@ void loop() {
 #else
   if (now - lastStepMs >= 20) {      // 10 us per 20 ms = 2000 us in 4 s
     lastStepMs = now;
-    us += dir * 10;
-    if (us >= 2500) { us = 2500; dir = -1; }
-    if (us <= 500) { us = 500; dir = 1; }
+    us += dir * STEP_US;
+    if (us >= CENTER_US + RANGE_US) { us = CENTER_US + RANGE_US; dir = -1; }
+    if (us <= CENTER_US - RANGE_US) { us = CENTER_US - RANGE_US; dir = 1; }
     setPulse(us);
   }
 #endif
