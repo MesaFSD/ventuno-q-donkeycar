@@ -15,6 +15,7 @@
 //      Then arm again as usual. Software kill over Wi-Fi: NOT a replacement for a hardware E-stop.
 // All settings to check on Friday are in the CONFIG block.
 #include <Arduino_RouterBridge.h>
+#include <zephyr/drivers/pwm.h>
 
 // ===================== CONFIG (edit on Friday) =====================
 // 2: no hardware needed, fake radio frames go straight into the parser (bench demo)
@@ -36,7 +37,11 @@
 #define REV_CAP_PCT 20          // MANUAL max reverse throttle, percent of full
 #define AUTO_FWD_CAP_PCT 15     // AUTO max forward throttle. Start low.
 #define AUTO_REV_CAP_PCT 0      // AUTO reverse. 0 = computer can never reverse.
-#define STEER_RANGE_US 400      // steering moves +/- this from 1500. Keep small until limits are known.
+// Steering limits for the goBILDA servo, measured Dec 18 with stm32/servo_limits (20 us margin at each end).
+// Re-measure if the servo horn or steering linkage is moved. Left is the LOWER number on this car.
+#define STEER_LEFT_US 1080      // full left (stick full left)
+#define STEER_CENTER_US 1320    // wheels straight
+#define STEER_RIGHT_US 1570     // full right (stick full right)
 #define ESC_RANGE_US 500        // full stick = 1500 +/- this (before caps)
 #define NEUTRAL_US 1500
 #define BOOT_HOLD_MS 3000       // outputs held neutral this long after power-up
@@ -54,10 +59,57 @@
 enum { ST_BOOT, ST_DISARMED, ST_ARMED };
 enum { SRC_NONE, SRC_MANUAL, SRC_AUTO, SRC_AUTO_STALE };  // who is driving right now
 
-// Servo-style pulses without the Servo library (it does not build on the Ventuno Q).
-// Once every PULSE_PERIOD_MS, emitPulses() raises both pins together and drops each one
-// after its width, counting calibrated loop turns with interrupts paused (max 2 ms).
-// Widths are always clamped to 1000..2000 us. Stopgap until Zephyr hardware PWM is tested.
+// ---- Steering: HARDWARE PWM on D3 (Zephyr pwm_set, 50 Hz) ----
+// Same PWM table the Arduino core builds for analogWrite(). Verified on D3 on Dec 11/18.
+#define SRV_PWM_SPEC(n, p, i) PWM_DT_SPEC_GET_BY_IDX(n, i),
+#define SRV_PWM_PIN(n, p, i)                                                              \
+  DIGITAL_PIN_GPIOS_FIND_PIN(DT_REG_ADDR(DT_PHANDLE_BY_IDX(DT_PATH(zephyr_user), p, i)), \
+                             DT_PHA_BY_IDX(DT_PATH(zephyr_user), p, i, pin)),
+static const struct pwm_dt_spec srvPwm[] = {
+  DT_FOREACH_PROP_ELEM(DT_PATH(zephyr_user), pwms, SRV_PWM_SPEC)};
+static const pin_size_t srvPwmPins[] = {
+  DT_FOREACH_PROP_ELEM(DT_PATH(zephyr_user), pwm_pin_gpios, SRV_PWM_PIN)};
+const int srvPwmCount = sizeof(srvPwm) / sizeof(srvPwm[0]);
+int steerPwmIdx = -1;
+int steerPwmErr = 0;
+int steerPwmLastUs = -1;
+#define STEER_MIN_US (STEER_LEFT_US < STEER_RIGHT_US ? STEER_LEFT_US : STEER_RIGHT_US)
+#define STEER_MAX_US (STEER_LEFT_US < STEER_RIGHT_US ? STEER_RIGHT_US : STEER_LEFT_US)
+
+int clampSteerUs(int u) {
+  if (u < STEER_MIN_US) u = STEER_MIN_US;
+  if (u > STEER_MAX_US) u = STEER_MAX_US;
+  return u;
+}
+
+void steerPwmSet(int u) {
+  u = clampSteerUs(u);
+  if (steerPwmIdx < 0 || u == steerPwmLastUs) return;
+  steerPwmErr = pwm_set(srvPwm[steerPwmIdx].dev, srvPwm[steerPwmIdx].channel, PWM_USEC(20000),
+                        PWM_USEC(u), srvPwm[steerPwmIdx].flags);
+  steerPwmLastUs = u;
+}
+
+void steerPwmBegin() {
+  for (int i = 0; i < srvPwmCount; i++) if (srvPwmPins[i] == STEER_PIN) steerPwmIdx = i;
+  if (steerPwmIdx < 0) return;
+  analogWrite(STEER_PIN, 0);     // let the core put the pin in PWM mode, then set our period
+  steerPwmSet(STEER_CENTER_US);
+}
+
+// stick % (-100 left .. +100 right) -> pulse, each side scaled to its own measured limit
+int steerPctToUs(int pct) {
+  if (pct > 100) pct = 100;
+  if (pct < -100) pct = -100;
+  int u = (pct >= 0) ? STEER_CENTER_US + pct * (STEER_RIGHT_US - STEER_CENTER_US) / 100
+                     : STEER_CENTER_US + pct * (STEER_CENTER_US - STEER_LEFT_US) / 100;
+  return clampSteerUs(u);
+}
+
+// ---- ESC: software pulses on D5 (unchanged method) ----
+// Moves to hardware PWM only after the D5 check (multimeter ~0.25 V at 1500 us, motor unplugged).
+// Once every PULSE_PERIOD_MS, emitPulses() raises the ESC pin and drops it after its width,
+// counting calibrated loop turns with interrupts paused (max 2 ms). Clamped to 1000..2000 us.
 #define PULSE_PERIOD_MS 20
 #define PULSE_MIN_US 1000
 #define PULSE_MAX_US 2000
@@ -74,14 +126,10 @@ class ServoOut {
   }
 };
 
-ServoOut steerServo;
 ServoOut escServo;
 uint32_t lastPulseMs = 0;
 
-// ---- Pulse timing that does not depend on the clock during the pulse ----
 // At startup we measure how many empty loop turns take 1 us (interrupts on, best of 5 runs).
-// Each pulse then pauses interrupts (max 2 ms) and counts loop turns, so no other thread
-// can stretch it and no timer has to keep running while interrupts are off.
 float spinPerUs = 100.0f;
 
 static void spin(uint32_t n) {
@@ -112,17 +160,11 @@ void calibrateSpin() {
 void emitPulses(uint32_t nowMs) {
   if (nowMs - lastPulseMs < PULSE_PERIOD_MS) return;
   lastPulseMs = nowMs;
-  ServoOut* first = (steerServo.us <= escServo.us) ? &steerServo : &escServo;
-  ServoOut* second = (first == &steerServo) ? &escServo : &steerServo;
-  uint32_t n1 = (uint32_t)(first->us * spinPerUs);
-  uint32_t n2 = (uint32_t)((second->us - first->us) * spinPerUs);
+  uint32_t n = (uint32_t)(escServo.us * spinPerUs);
   noInterrupts();
-  digitalWrite(first->pin, HIGH);
-  digitalWrite(second->pin, HIGH);
-  spin(n1);
-  digitalWrite(first->pin, LOW);
-  spin(n2);
-  digitalWrite(second->pin, LOW);
+  digitalWrite(escServo.pin, HIGH);
+  spin(n);
+  digitalWrite(escServo.pin, LOW);
   interrupts();
 }
 
@@ -137,7 +179,7 @@ uint32_t lastStatusMs = 0;
 uint8_t state = ST_BOOT;
 uint8_t source = SRC_NONE;
 bool sawArmLow = false;
-int steerUs = NEUTRAL_US;
+int steerUs = STEER_CENTER_US;
 int escUs = NEUTRAL_US;
 
 // Written by the Bridge thread, read by loop(). Steering and throttle are packed
@@ -292,7 +334,7 @@ int clampPct(int v, int fwdCap, int revCap) {
 }
 
 void computeOutputs(uint32_t now, bool linkOk, int steerPct, int thrPct, bool modeAuto) {
-  steerUs = NEUTRAL_US;
+  steerUs = STEER_CENTER_US;
   escUs = NEUTRAL_US;
   source = SRC_NONE;
   if (killLatched || state != ST_ARMED || !linkOk) return;
@@ -316,7 +358,7 @@ void computeOutputs(uint32_t now, bool linkOk, int steerPct, int thrPct, bool mo
   }
   if (STEER_INVERT) s = -s;
   if (THR_INVERT) t = -t;
-  steerUs = NEUTRAL_US + s * STEER_RANGE_US / 100;
+  steerUs = steerPctToUs(s);
   escUs = NEUTRAL_US + t * ESC_RANGE_US / 100;
 }
 
@@ -338,9 +380,8 @@ const char* sourceName() {
 
 void setup() {
   // Safe outputs first, before anything else
-  steerServo.attach(STEER_PIN);
+  steerPwmBegin();                 // steering straight (hardware PWM)
   escServo.attach(ESC_PIN);
-  steerServo.writeMicroseconds(NEUTRAL_US);
   escServo.writeMicroseconds(NEUTRAL_US);
   Bridge.begin();
   Bridge.provide("auto_cmd", autoCmd);
@@ -349,6 +390,8 @@ void setup() {
   calibrateSpin();
   Monitor.print("loop turns per us: ");
   Monitor.println(spinPerUs);
+  if (steerPwmIdx < 0) Monitor.println("ERROR: D3 is not a hardware PWM pin, steering disabled");
+  else { Monitor.print("steering hardware PWM ok, result="); Monitor.println(steerPwmErr); }
   Serial1.begin(CRSF_BAUD);
   Monitor.println("drive_fsd started, holding neutral");
 }
@@ -370,7 +413,7 @@ void loop() {
   updateKill(now, armHigh);
   updateState(now, linkOk, thrPct, armHigh, modeAuto);
   computeOutputs(now, linkOk, steerPct, thrPct, modeAuto);
-  steerServo.writeMicroseconds(steerUs);
+  steerPwmSet(steerUs);
   escServo.writeMicroseconds(escUs);
   emitPulses(now);
 

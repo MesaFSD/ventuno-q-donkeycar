@@ -17,6 +17,7 @@ void interrupts() { g_irqDepth--; }
 #define LOW 0
 #define OUTPUT 1
 void pinMode(int, int) {}
+void analogWrite(int, int) {}
 static int g_pinLevel[16] = {0};
 static int g_pulses[16] = {0};
 void digitalWrite(int p, int v) { if (v && !g_pinLevel[p]) g_pulses[p]++; g_pinLevel[p] = v; }
@@ -80,11 +81,16 @@ static void run(int ms, int s, int t, int a, int m) {
 
 const int LO = 172, HI = 1811, CEN = 992;
 static int pctUs(int p, int range) { return 1500 + p * range / 100; }
+// steering: each side scaled to its own measured limit
+static int steerPctUs(int p) {
+  return p >= 0 ? STEER_CENTER_US + p * (STEER_RIGHT_US - STEER_CENTER_US) / 100
+                : STEER_CENTER_US + p * (STEER_CENTER_US - STEER_LEFT_US) / 100;
+}
 
 int main() {
   setup();
   CHECK(Bridge.fn != nullptr, "auto_cmd registered with Bridge");
-  CHECK(escServo.us == 1500 && steerServo.us == 1500, "setup writes neutral");
+  CHECK(escServo.us == 1500 && g_pwm_pulse_ns == PWM_USEC(STEER_CENTER_US) && g_pwm_period_ns == PWM_USEC(20000), "setup: ESC neutral, steering PWM at center, 20 ms period");
 
   // Linux sending full commands during boot: nothing moves
   g_cmd = true; g_cs = 100; g_ct = 100;
@@ -107,16 +113,16 @@ int main() {
   run(100, CEN, CEN, HI, HI);
   CHECK(source == SRC_AUTO, "AUTO: computer drives");
   CHECK(escUs == pctUs(AUTO_FWD_CAP_PCT, 500), "AUTO forward capped at 15% (1575 us)");
-  CHECK(steerUs == 1900, "AUTO steering full right = 1900 us");
+  CHECK(steerUs == STEER_RIGHT_US, "AUTO steering full right = STEER_RIGHT_US");
   g_ct = -100;
   run(100, CEN, CEN, HI, HI);
   CHECK(escUs == 1500, "AUTO reverse cap 0: computer cannot reverse");
   g_cs = -40; g_ct = 10;
   run(100, CEN, CEN, HI, HI);
-  CHECK(steerUs == pctUs(-40, 400) && escUs == pctUs(10, 500), "AUTO partial command passes through");
+  CHECK(steerUs == steerPctUs(-40) && escUs == pctUs(10, 500), "AUTO partial command passes through (left side scaled)");
   g_cs = 500; g_ct = 999;
   run(100, CEN, CEN, HI, HI);
-  CHECK(steerUs == 1900 && escUs == pctUs(AUTO_FWD_CAP_PCT, 500), "out-of-range commands clamped");
+  CHECK(steerUs == STEER_RIGHT_US && escUs == pctUs(AUTO_FWD_CAP_PCT, 500), "out-of-range commands clamped");
 
   // Stick override
   g_cs = 100; g_ct = 100;
@@ -131,7 +137,7 @@ int main() {
   uint32_t t0 = g_millis, neutralAt = 0;
   for (int i = 0; i < 400; i++) {
     run(1, CEN, CEN, HI, HI);
-    if (!neutralAt && escUs == 1500 && steerUs == 1500) neutralAt = g_millis - t0;
+    if (!neutralAt && escUs == 1500 && steerUs == STEER_CENTER_US) neutralAt = g_millis - t0;
   }
   printf("Linux silence to neutral: %u ms\n", neutralAt);
   CHECK(neutralAt > 0 && neutralAt <= AUTO_CMD_TIMEOUT_MS + 50, "Linux command timeout -> neutral within 250 ms");
@@ -177,7 +183,7 @@ int main() {
   CHECK(Bridge.killFn != nullptr, "kill registered with Bridge");
   Bridge.killFn();
   run(1, CEN, CEN, HI, HI);
-  CHECK(killLatched && escUs == 1500 && steerUs == 1500 && state == ST_DISARMED, "KILL: neutral and disarmed on the next loop");
+  CHECK(killLatched && escUs == 1500 && steerUs == STEER_CENTER_US && state == ST_DISARMED, "KILL: neutral and disarmed on the next loop");
   run(2000, CEN, CEN, HI, HI);
   CHECK(killLatched && escUs == 1500, "kill stays latched (kill msgs stopped, switch still high)");
   run(100, CEN, HI, HI, LO);
@@ -200,8 +206,24 @@ int main() {
   int p3 = g_pulses[D3], p5 = g_pulses[D5];
   run(1000, CEN, CEN, LO, LO);
   int n3 = g_pulses[D3] - p3, n5 = g_pulses[D5] - p5;
-  CHECK(n3 >= 45 && n3 <= 51 && n5 >= 45 && n5 <= 51, "about 50 pulses per second on both pins");
-  CHECK(g_pinLevel[D3] == 0 && g_pinLevel[D5] == 0, "both pins low between pulses");
+  CHECK(n5 >= 45 && n5 <= 51, "ESC: about 50 software pulses per second on D5");
+  CHECK(n3 == 0, "steering D3 is NOT bit-banged (hardware PWM owns it)");
+  CHECK(g_pinLevel[D5] == 0, "D5 low between pulses");
+
+  // Steering limits: never outside the measured range, center when disarmed
+  CHECK(steerPctToUs(100) == STEER_RIGHT_US && steerPctToUs(-100) == STEER_LEFT_US && steerPctToUs(0) == STEER_CENTER_US,
+        "stick full right/left/center -> measured RIGHT/LEFT/CENTER");
+  CHECK(steerPctToUs(500) == STEER_RIGHT_US && steerPctToUs(-500) == STEER_LEFT_US, "out-of-range stick clamped to the limits");
+  steerPwmLastUs = -1;
+  steerPwmSet(2000);
+  CHECK(g_pwm_pulse_ns == PWM_USEC(STEER_MAX_US), "steerPwmSet(2000) is clamped to the servo limit");
+  steerPwmSet(900);
+  CHECK(g_pwm_pulse_ns == PWM_USEC(STEER_MIN_US), "steerPwmSet(900) is clamped to the servo limit");
+  int lo = 99999, hi = 0;
+  for (int p = -150; p <= 150; p += 5) { int u = steerPctToUs(p); if (u < lo) lo = u; if (u > hi) hi = u; }
+  CHECK(lo >= STEER_MIN_US && hi <= STEER_MAX_US, "every stick value stays inside the measured limits");
+  run(100, 1811, CEN, LO, LO);
+  CHECK(state != ST_ARMED && g_pwm_pulse_ns == PWM_USEC(STEER_CENTER_US), "disarmed: steering sent to center even with stick full right");
   CHECK(g_irqDepth == 0, "interrupts always turned back on");
   printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
   return fails;
