@@ -39,9 +39,9 @@
 #define AUTO_REV_CAP_PCT 0      // AUTO reverse. 0 = computer can never reverse.
 // Steering limits for the goBILDA servo, measured Dec 18 with stm32/servo_limits (20 us margin at each end).
 // Re-measure if the servo horn or steering linkage is moved. Left is the LOWER number on this car.
-#define STEER_LEFT_US 1080      // full left (stick full left)
-#define STEER_CENTER_US 1320    // wheels straight
-#define STEER_RIGHT_US 1570     // full right (stick full right)
+#define STEER_LEFT_US 1290      // full left (stick full left)
+#define STEER_CENTER_US 1470    // wheels straight
+#define STEER_RIGHT_US 1700     // full right (stick full right)
 #define ESC_RANGE_US 500        // full stick = 1500 +/- this (before caps)
 #define NEUTRAL_US 1500
 #define BOOT_HOLD_MS 3000       // outputs held neutral this long after power-up
