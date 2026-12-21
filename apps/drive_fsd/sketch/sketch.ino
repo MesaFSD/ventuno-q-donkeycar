@@ -33,15 +33,17 @@
 #define ESC_PIN D5              // ESC signal                           CHECK FRIDAY
 #define STEER_INVERT 0          // 1 flips left/right
 #define THR_INVERT 0            // 1 flips forward/reverse
-#define FWD_CAP_PCT 30          // MANUAL max forward throttle, percent of full
+#define FWD_CAP_PCT 100         // MANUAL max forward throttle, percent of full (full stick = full ESC)
 #define REV_CAP_PCT 20          // MANUAL max reverse throttle, percent of full
+#define THR_CURVE_LIN_PCT 10    // MANUAL throttle curve: this much is linear, the rest is squared (soft low end)
+#define THR_RAMP_PCT_PER_S 150  // MANUAL: throttle may rise at most this fast (percent of full per second). Release is instant.
 #define AUTO_FWD_CAP_PCT 15     // AUTO max forward throttle. Start low.
 #define AUTO_REV_CAP_PCT 0      // AUTO reverse. 0 = computer can never reverse.
 // Steering limits for the goBILDA servo, measured Dec 18 with stm32/servo_limits (20 us margin at each end).
 // Re-measure if the servo horn or steering linkage is moved. Left is the LOWER number on this car.
 #define STEER_LEFT_US 1290      // full left (stick full left)
 #define STEER_CENTER_US 1470    // wheels straight
-#define STEER_RIGHT_US 1700     // full right (stick full right)
+#define STEER_RIGHT_US 1710     // full right (stick full right)
 #define ESC_RANGE_US 500        // full stick = 1500 +/- this (before caps)
 #define NEUTRAL_US 1500
 #define BOOT_HOLD_MS 3000       // outputs held neutral this long after power-up
@@ -333,33 +335,75 @@ int clampPct(int v, int fwdCap, int revCap) {
   return v;
 }
 
+// MANUAL throttle shaping, in tenths of a percent of full.
+// Stick (after the dead zone) goes through a curve that is gentle near center and reaches
+// the full cap at full stick, then the cap for that direction is applied.
+int32_t shapeThrottle10(int thrPct) {
+  int m = thrPct < 0 ? -thrPct : thrPct;
+  if (m == 0) return 0;
+  int u = (m - DEADZONE_PCT) * 100 / (100 - DEADZONE_PCT);   // 0..100 above the dead zone
+  if (u < 0) u = 0;
+  int32_t f10 = ((int32_t)THR_CURVE_LIN_PCT * u * 10 + (int32_t)(100 - THR_CURVE_LIN_PCT) * u * u / 10) / 100;  // 0..1000
+  int32_t t10 = f10 * (thrPct > 0 ? FWD_CAP_PCT : REV_CAP_PCT) / 100;
+  return thrPct > 0 ? t10 : -t10;
+}
+
+// Limits how fast MANUAL throttle can rise. Falling toward zero is instant.
+// Reset to 0 on every neutral/failsafe/AUTO loop so a new drive always starts from rest.
+static int32_t rampT10 = 0;
+static uint32_t rampMs = 0;
+static int32_t rampAcc = 0;   // leftover fraction so the rate stays exact at any loop speed
+int32_t rampThrottle10(int32_t target10, uint32_t now) {
+  int32_t mag = target10 < 0 ? -target10 : target10;
+  int32_t cur = rampT10 < 0 ? -rampT10 : rampT10;
+  bool sameSide = (rampT10 == 0) || ((target10 < 0) == (rampT10 < 0));
+  if (!sameSide) cur = 0;
+  int32_t dt = (int32_t)(now - rampMs);
+  rampMs = now;
+  if (dt < 0 || dt > 100) dt = 100;
+  if (mag <= cur) {
+    cur = mag;
+    rampAcc = 0;
+  } else {
+    rampAcc += (int32_t)THR_RAMP_PCT_PER_S * dt;   // (percent per s) x ms = hundredths of a tenth-percent
+    int32_t step = rampAcc / 100;                  // tenths of a percent
+    rampAcc -= step * 100;
+    cur += step;
+    if (cur > mag) cur = mag;
+  }
+  rampT10 = target10 < 0 ? -cur : cur;
+  return rampT10;
+}
+
 void computeOutputs(uint32_t now, bool linkOk, int steerPct, int thrPct, bool modeAuto) {
   steerUs = STEER_CENTER_US;
   escUs = NEUTRAL_US;
   source = SRC_NONE;
-  if (killLatched || state != ST_ARMED || !linkOk) return;
+  if (killLatched || state != ST_ARMED || !linkOk) { rampT10 = 0; rampAcc = 0; rampMs = now; return; }
 
   bool override = (steerPct > OVERRIDE_PCT || steerPct < -OVERRIDE_PCT ||
                    thrPct > OVERRIDE_PCT || thrPct < -OVERRIDE_PCT);
-  int s, t;
+  int s;
+  int32_t t10;
   if (!modeAuto || override) {
     source = SRC_MANUAL;
     s = steerPct;
-    t = clampPct(thrPct, FWD_CAP_PCT, REV_CAP_PCT);
+    t10 = rampThrottle10(shapeThrottle10(thrPct), now);
   } else {
     uint32_t cmdMs = autoCmdMs;          // copy once, then compare
     uint32_t packed = autoPacked;
     int32_t age = (int32_t)(now - cmdMs);
     bool fresh = (autoCmdCount > 0) && age < AUTO_CMD_TIMEOUT_MS;  // age < 0 counts as fresh
-    if (!fresh) { source = SRC_AUTO_STALE; return; }
+    if (!fresh) { source = SRC_AUTO_STALE; rampT10 = 0; rampAcc = 0; rampMs = now; return; }
     source = SRC_AUTO;
     s = (int)(packed >> 16) - 1000;
-    t = clampPct((int)(packed & 0xFFFF) - 1000, AUTO_FWD_CAP_PCT, AUTO_REV_CAP_PCT);
+    t10 = (int32_t)clampPct((int)(packed & 0xFFFF) - 1000, AUTO_FWD_CAP_PCT, AUTO_REV_CAP_PCT) * 10;
+    rampT10 = 0; rampAcc = 0; rampMs = now;
   }
   if (STEER_INVERT) s = -s;
-  if (THR_INVERT) t = -t;
+  if (THR_INVERT) t10 = -t10;
   steerUs = steerPctToUs(s);
-  escUs = NEUTRAL_US + t * ESC_RANGE_US / 100;
+  escUs = NEUTRAL_US + t10 * ESC_RANGE_US / 1000;
 }
 
 const char* stateName() {
