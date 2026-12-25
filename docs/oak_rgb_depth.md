@@ -73,3 +73,5 @@ From Luxonis official documentation
 | Robotics | 34 FPS | 16 FPS |
 | Fast Accuracy | 90 FPS | 30 FPS |
 | Fast Density | 90 FPS | 30 FPS |
+
+A resource to consider for FPS optimization: https://docs.luxonis.com/software-v3/depthai/tutorials/optimizing
