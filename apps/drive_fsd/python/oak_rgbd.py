@@ -12,10 +12,13 @@ import depthai as dai
 import numpy as np
 
 # size of our input image in pixels
-SIZE = (640, 400)
+#SIZE = (640, 400)
+#SIZE = (1280, 800)
+SIZE = (960, 600)
 
 #FPS: frames per second requested from each camera
-FPS = 15
+#FPS = 15
+FPS = 20
 
 # allowed time difference between an RGB frame and its corresponding depth frame
 MAX_SKEW = timedelta(seconds=0.5 / FPS)

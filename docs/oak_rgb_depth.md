@@ -34,3 +34,42 @@ At the moment, there are 3 scripts dedicated to this task (one of them is test)
 *Some things in the code I would address in the future aka THOUGHTS*:
 - our current resolution is 640 x 400 pixels (because this is what they use in Luxonis official example), but we might change that later for out needs. Trade-off: more computation. We could also pick different resolution sizes for RGB vs depth. We can also change how many frames we request per second.
 - we catch several exceptions in `oak_rgbd.py` which we might need to somehow address in the future
+
+*On results of depth test*:
+- only about 40% of pixels are valid; this comes down to 1) the texture of an observed object (if it is just a blank wall, then there is not going to be much valid depth signal), 2) distance to an object (because it is a long range camera, it might be struggling to decipher depth for nearby objects), 3) light conditions (blurs, reflections, insufficient light) may mess up with the depth as well.
+- validity of the pixels increases outside, where the lighting is better (goes from about 40% to 60-70%). However, if there are flares (too much light) or it is too dark, then validity decreases (tried with a flashlight and by covering cameras with hands).
+- depth is currently very accurate, but I noticed that **validity of the pixels may increase when the object is 2-3 meters away (not 1)**, so perhaps we can calibrate the confidence of our driving decisions based on the quality of the input image from the camera
+
+*Changing resolution*:
+**SIZE = (1280, 800)**
+**FPS = 15**
+
+Very quickly overloads and loses connection although pixel validity does increase. The cord and connection is not an issue: it is fast enough, since I am using USB 3.0
+
+
+**SIZE = (1280, 800)**
+**FPS = 5**
+
+Eww, absolutely terrible. I don't think going less than 15 frames per second is feasible for our needs. Very slow
+
+**SIZE = (640, 400)**
+**FPS = 30**
+
+It does seem to be more responsive and fast. I think 30 FPS will be our upper boundary; everything past thhat is an overkill. 
+
+*So, FPS must be between 15 and 30; to be determined as a result of future tests*
+
+**SIZE = (960, 600)**
+**FPS = 20**
+
+Looks ok now. Hard to tell what resolution is going to be the best for us without actually testing on the real kart. We would need to experiment with this. 
+
+From Luxonis official documentation
+
+| Stereo depth preset | 640 × 400 | 1280 × 800 |
+|---|---:|---:|
+| Default | 30 FPS | 16 FPS |
+| High Detail | 30 FPS | 16 FPS |
+| Robotics | 34 FPS | 16 FPS |
+| Fast Accuracy | 90 FPS | 30 FPS |
+| Fast Density | 90 FPS | 30 FPS |
