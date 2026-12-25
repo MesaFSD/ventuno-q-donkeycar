@@ -126,7 +126,7 @@ int main() {
 
   // Stick override
   g_cs = 100; g_ct = 100;
-  run(100, CEN, 172, HI, HI);
+  run(400, CEN, 172, HI, HI);
   CHECK(source == SRC_MANUAL && escUs == pctUs(-REV_CAP_PCT, 500), "AUTO: pulling stick back overrides computer");
   run(100, 1100, CEN, HI, HI);
   CHECK(source == SRC_AUTO, "small stick wiggle (under override) does not override");
@@ -164,8 +164,15 @@ int main() {
 
   // Manual caps unchanged
   run(100, CEN, CEN, HI, LO);
-  run(100, CEN, HI, HI, LO);
-  CHECK(escUs == pctUs(FWD_CAP_PCT, 500), "MANUAL forward cap still 30%");
+  run(30, CEN, HI, HI, LO);
+  CHECK(escUs > 1500 && escUs < pctUs(FWD_CAP_PCT, 500), "MANUAL full stick: throttle ramps up, not a jump");
+  run(900, CEN, HI, HI, LO);
+  CHECK(escUs == pctUs(FWD_CAP_PCT, 500), "MANUAL full stick = full ESC throttle (2000 us)");
+  run(20, CEN, CEN, HI, LO);
+  CHECK(escUs == 1500, "MANUAL stick released: throttle drops to neutral at once");
+  run(900, CEN, 992 + 819 * 30 / 100, HI, LO);
+  CHECK(escUs > 1500 && escUs <= pctUs(10, 500), "MANUAL 30% stick: gentle, at most 10% throttle");
+  run(100, CEN, CEN, HI, LO);
 
   // Timestamp written between reads (age negative) must not count as stale or wrap
   autoCmdMs = g_millis + 5; autoCmdCount++;
